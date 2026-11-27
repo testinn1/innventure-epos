@@ -14,7 +14,12 @@ Security and fraud controls: [docs/SECURITY.md](docs/SECURITY.md)
 - Open an order, add items (price always from the back office), void with manager approval,
   cash and card payments, close only when fully paid, no-sale with approval
 - Hash-chained, append-only journal of every sale step, with a verify check
-- 21 tests that try to cheat the system, run against a real Postgres
+- One open bill per table, enforced by the database
+- 23 tests that try to cheat the system, run against a real Postgres
+- The till app (`till/`): set-up code, PIN pad, open bills, product tabs by course, basket
+  grouped by course, void with supervisor PIN, no-sale, cash with change, part payments,
+  automatic sign-out after 90 seconds idle. Served by the API from the same address under a
+  strict content security policy.
 
 ## Run it locally
 
@@ -27,8 +32,11 @@ npm run migrate             # as the owner role
 npm run seed
 npm run admin -- device:create RUSTY "Bar till 1"   # prints a one-time enrolment code
 npm run admin -- staff:create "Sam Smith" RUSTY team # prints the PIN once
+npm run build:till          # the API serves till/dist at /
 npm run dev
 ```
+
+For till development with hot reload, run the API on port 8080 and `npm run dev` in `till/`.
 
 Set a password for the restricted role before starting the API:
 `alter role epos_app password '...'` and put it in `DATABASE_URL`.
@@ -45,7 +53,9 @@ Postgres is not on the local socket in `/tmp`.
 | POST | `/v1/devices/enrol` | new till, with a one-time code |
 | POST | `/v1/auth/pin` | enrolled till |
 | POST | `/v1/auth/logout` | signed in |
+| GET | `/v1/me` | signed in |
 | GET | `/v1/menu` | signed in |
+| GET | `/v1/orders` | signed in (open bills, this site) |
 | POST | `/v1/orders` | signed in |
 | GET | `/v1/orders/:id` | signed in, same site |
 | POST | `/v1/orders/:id/lines` | signed in |

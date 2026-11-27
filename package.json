@@ -10,13 +10,15 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "audit": "npm audit --omit=dev",
-    "admin": "tsx src/admin.ts"
+    "admin": "tsx src/admin.ts",
+    "build:till": "cd till && npm ci --ignore-scripts && npm run build"
   },
   "license": "UNLICENSED",
   "dependencies": {
     "@fastify/cors": "11.4.3",
     "@fastify/helmet": "13.2.0",
     "@fastify/rate-limit": "11.3.0",
+    "@fastify/static": "11.0.0",
     "fastify": "5.12.8",
     "jose": "6.2.18",
     "pg": "8.23.1",

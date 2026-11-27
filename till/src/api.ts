@@ -1,0 +1,106 @@
+// Talks to the EPOS server. The device secret and the staff session are the only things kept.
+const DEVICE_KEY = 'epos.device';
+
+export interface Device { deviceId: string; siteId: number; name: string; deviceToken: string }
+export interface Me { staff: { id: number; name: string; role: Role }; device: { name: string }; site: { code: string; name: string } }
+export type Role = 'team' | 'supervisor' | 'manager' | 'admin';
+export type Course = 'none' | 'drinks' | 'small' | 'large' | 'dessert';
+export interface MenuItem { plu: number; name: string; price_pence: number; course: Course }
+export interface Line {
+  id: string; plu: number; name: string; qty: number; unit_price_pence: number; line_total_pence: number;
+  course: Course; note: string | null; status: 'active' | 'voided'; void_reason: string | null;
+}
+export interface Payment { id: string; tender: 'cash' | 'card'; amount_pence: number; change_pence: number }
+export interface Order {
+  id: string; order_type: 'table' | 'bar' | 'takeaway'; table_label: string | null; status: 'open' | 'closed';
+  due_pence: number; paid_pence: number; lines: Line[]; payments: Payment[];
+}
+export interface OrderSummary { id: string; order_type: Order['order_type']; table_label: string | null; due_pence: number; paid_pence: number }
+
+export class ApiError extends Error {
+  constructor(public status: number, public code: string, message: string) { super(message); }
+}
+
+export function savedDevice(): Device | null {
+  try {
+    const raw = localStorage.getItem(DEVICE_KEY);
+    return raw ? (JSON.parse(raw) as Device) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function forgetDevice() {
+  try { localStorage.removeItem(DEVICE_KEY); } catch { /* storage unavailable */ }
+}
+
+let session: string | null = null;
+export const setSession = (s: string | null) => { session = s; };
+
+async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+  const device = savedDevice();
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  if (device) headers['x-device-token'] = device.deviceToken;
+  if (session) headers.authorization = `Bearer ${session}`;
+  let res: Response;
+  try {
+    res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'omit', cache: 'no-store' });
+  } catch {
+    throw new ApiError(0, 'offline', 'Cannot reach the server. Check the connection and try again.');
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiError(res.status, data.error ?? 'error', data.message ?? 'Something went wrong');
+  return data as T;
+}
+
+/** Retries a request that may not have arrived. Safe because each carries its own request key. */
+async function retrying<T>(fn: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (!(e instanceof ApiError) || e.code !== 'offline' || attempt >= 2) throw e;
+      await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+    }
+  }
+}
+
+export const api = {
+  async enrol(code: string) {
+    const d = await call<Device>('POST', '/v1/devices/enrol', { code });
+    localStorage.setItem(DEVICE_KEY, JSON.stringify(d));
+    return d;
+  },
+  signIn: (pin: string) => call<{ session: string; staff: Me['staff'] }>('POST', '/v1/auth/pin', { pin }),
+  signOut: () => call('POST', '/v1/auth/logout').catch(() => {}),
+  me: () => call<Me>('GET', '/v1/me'),
+  menu: () => call<{ items: MenuItem[] }>('GET', '/v1/menu'),
+  openOrders: () => call<{ orders: OrderSummary[] }>('GET', '/v1/orders'),
+  order: (id: string) => call<Order>('GET', `/v1/orders/${id}`),
+  open: (orderType: Order['order_type'], tableLabel?: string) =>
+    call<Order>('POST', '/v1/orders', { orderType, ...(tableLabel ? { tableLabel } : {}) }),
+  addLine: (orderId: string, plu: number, qty: number, note?: string) => {
+    const idempotencyKey = crypto.randomUUID();
+    return retrying(() => call<Order>('POST', `/v1/orders/${orderId}/lines`, { idempotencyKey, plu, qty, ...(note ? { note } : {}) }));
+  },
+  voidLine: (orderId: string, lineId: string, reason: string, approverPin?: string) =>
+    call<Order>('POST', `/v1/orders/${orderId}/lines/${lineId}/void`, { reason, ...(approverPin ? { approverPin } : {}) }),
+  pay: (orderId: string, p: { tender: 'cash' | 'card'; amountPence: number; tenderedPence?: number; providerRef?: string }) => {
+    const idempotencyKey = crypto.randomUUID();
+    return retrying(() => call<Order>('POST', `/v1/orders/${orderId}/payments`, { idempotencyKey, ...p }));
+  },
+  close: (orderId: string) => call<Order>('POST', `/v1/orders/${orderId}/close`),
+  noSale: (reason: string, approverPin?: string) =>
+    call<{ open: boolean }>('POST', '/v1/drawer/no-sale', { reason, ...(approverPin ? { approverPin } : {}) }),
+};
+
+export const money = (pence: number) => `£${(pence / 100).toFixed(2)}`;
+export const COURSES: { id: Course; label: string }[] = [
+  { id: 'drinks', label: 'Drinks' },
+  { id: 'small', label: 'Small plates' },
+  { id: 'large', label: 'Large plates' },
+  { id: 'dessert', label: 'Desserts' },
+  { id: 'none', label: 'Other' },
+];
+export const canApprove = (r: Role) => r !== 'team';

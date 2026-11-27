@@ -30,3 +30,9 @@ jobs:
       - run: npm audit --omit=dev --audit-level=moderate
       - run: npm run typecheck
       - run: npm test
+      - name: Till app
+        working-directory: till
+        run: |
+          npm ci --ignore-scripts
+          npm audit --audit-level=moderate
+          npm run build

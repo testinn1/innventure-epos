@@ -1,6 +1,9 @@
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
+import fastifyStatic from '@fastify/static';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import Fastify from 'fastify';
 import type pg from 'pg';
 import { ZodError } from 'zod';
@@ -22,7 +25,18 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { cards?: CardV
     },
   });
 
-  await app.register(helmet, { contentSecurityPolicy: { directives: { defaultSrc: ["'none'"], frameAncestors: ["'none'"] } } });
+  // The till page may load only its own scripts, styles and fonts, and talk only to this server.
+  await app.register(helmet, {
+    contentSecurityPolicy: {
+      useDefaults: false,
+      directives: {
+        defaultSrc: ["'none'"], scriptSrc: ["'self'"], styleSrc: ["'self'"], fontSrc: ["'self'"],
+        imgSrc: ["'self'", 'data:'], connectSrc: ["'self'"], manifestSrc: ["'self'"],
+        baseUri: ["'none'"], formAction: ["'none'"], frameAncestors: ["'none'"],
+      },
+    },
+    crossOriginEmbedderPolicy: false,
+  });
   await app.register(cors, { origin: cfg.allowedOrigins, credentials: false });
   await app.register(rateLimit, {
     max: 600 * cfg.RATE_LIMIT_SCALE,
@@ -40,7 +54,17 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { cards?: CardV
     if (status >= 500) req.log.error({ err }, 'request failed');
     return reply.status(status).send(body);
   });
-  app.setNotFoundHandler((_req, reply) => reply.status(404).send({ error: 'not_found', message: 'Not found' }));
+  const tillDir = join(import.meta.dirname, '..', 'till', 'dist');
+  const serveTill = existsSync(join(tillDir, 'index.html'));
+  if (serveTill) {
+    await app.register(fastifyStatic, { root: tillDir, index: ['index.html'], dotfiles: 'deny', maxAge: '1h', immutable: false });
+  }
+  app.setNotFoundHandler((req, reply) => {
+    if (serveTill && req.method === 'GET' && !req.url.startsWith('/v1/')) {
+      return reply.header('cache-control', 'no-store').sendFile('index.html');
+    }
+    return reply.status(404).send({ error: 'not_found', message: 'Not found' });
+  });
 
   const auth = makeAuth(cfg, pool);
   const cards = deps.cards ?? makeCardVerifier(cfg);

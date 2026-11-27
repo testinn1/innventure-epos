@@ -15,7 +15,7 @@ afterAll(async () => {
 });
 
 async function openWith(t: Awaited<ReturnType<typeof till>>, items: [number, number][]) {
-  const o = (await t.call('POST', '/v1/orders', { orderType: 'table', tableLabel: '12' })).json();
+  const o = (await t.call('POST', '/v1/orders', { orderType: 'table', tableLabel: `T${key().slice(0, 8)}` })).json();
   for (const [plu, qty] of items) {
     const r = await t.call('POST', `/v1/orders/${o.id}/lines`, { idempotencyKey: key(), plu, qty });
     expect(r.statusCode).toBe(200);
@@ -149,6 +149,21 @@ describe('money in matches money due', () => {
     expect(reused.statusCode).toBe(409);
   });
 
+  it('allows only one open bill per table', async () => {
+    const rusty = await till('RUSTY');
+    const first = await rusty.call('POST', '/v1/orders', { orderType: 'table', tableLabel: 'Garden 7' });
+    expect(first.statusCode).toBe(200);
+    const again = await rusty.call('POST', '/v1/orders', { orderType: 'table', tableLabel: 'garden 7' });
+    expect(again.statusCode).toBe(409);
+    // Even racing past the API check, the database refuses the duplicate.
+    await expect(withTx(pool, { siteId: 3, staffId: rusty.person.id, deviceId: rusty.dev.id }, (c) => c.query(
+      `insert into guest_order (site_id, order_type, table_label, opened_by, opened_device)
+       values (3, 'table', 'GARDEN 7', 1, gen_random_uuid())`))).rejects.toMatchObject({ code: '23505' });
+    // Once that bill is closed the table can be used again.
+    await rusty.call('POST', `/v1/orders/${first.json().id}/close`);
+    expect((await rusty.call('POST', '/v1/orders', { orderType: 'table', tableLabel: 'Garden 7' })).statusCode).toBe(200);
+  });
+
   it('adds a line once even if the till retries the same request', async () => {
     const rusty = await till('RUSTY');
     const o = (await rusty.call('POST', '/v1/orders', { orderType: 'bar' })).json();
@@ -162,6 +177,17 @@ describe('money in matches money due', () => {
 });
 
 describe('only the right people, on the right tills, at the right site', () => {
+  it('lists only this site’s open orders', async () => {
+    const rusty = await till('RUSTY');
+    const welly = await till('WELLY');
+    const mine = await openWith(rusty, [[COKE, 1]]);
+    const theirs = await openWith(welly, [[COKE, 1]]);
+    const ids = (await rusty.call('GET', '/v1/orders')).json().orders.map((o: { id: string }) => o.id);
+    expect(ids).toContain(mine.id);
+    expect(ids).not.toContain(theirs.id);
+    expect((await rusty.call('GET', '/v1/me')).json().site.code).toBe('RUSTY');
+  });
+
   it('hides another site’s orders', async () => {
     const rusty = await till('RUSTY');
     const welly = await till('WELLY');

@@ -86,7 +86,13 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
 
   app.post('/v1/orders', async (req) => {
     const body = OpenOrder.parse(req.body);
+    if (body.orderType === 'table' && !body.tableLabel) throw new HttpError(400, 'bad_request', 'Choose a table');
     return withTx(pool, ctxOf(req), async (c) => {
+      if (body.orderType === 'table') {
+        const open = await c.query(`select id from guest_order where status = 'open' and order_type = 'table'
+                                     and lower(table_label) = lower($1)`, [body.tableLabel]);
+        if (open.rows[0]) throw new HttpError(409, 'table_open', `Table ${body.tableLabel} already has an open bill`);
+      }
       const { rows } = await c.query<{ id: string }>(
         `insert into guest_order (site_id, order_type, table_label, opened_by, opened_device)
          values (app_site(), $1, $2, app_staff(), app_device()) returning id`,
@@ -94,6 +100,19 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
       return loadOrder(c, rows[0]!.id);
     });
   });
+
+  app.get('/v1/me', async (req) => ({
+    staff: { id: req.staff!.id, name: req.staff!.name, role: req.staff!.role },
+    device: { id: req.device!.id, name: req.device!.name, siteId: req.device!.siteId },
+    site: (await pool.query('select code, name from site where id = $1', [req.device!.siteId])).rows[0],
+  }));
+
+  app.get('/v1/orders', async (req) => withTx(pool, ctxOf(req), async (c) => {
+    const { rows } = await c.query(
+      `select id, order_type, table_label, opened_by, opened_at, order_due(id) as due_pence, order_paid(id) as paid_pence
+         from guest_order where status = 'open' order by opened_at`);
+    return { orders: rows };
+  }));
 
   app.get('/v1/orders/:id', async (req) => {
     const id = Uuid.parse((req.params as { id: string }).id);
