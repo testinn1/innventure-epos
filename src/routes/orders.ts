@@ -1,0 +1,195 @@
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type pg from 'pg';
+import { z } from 'zod';
+import { roleAtLeast, type Auth } from '../auth.js';
+import { withTx, type ActorContext } from '../db/pool.js';
+import { HttpError } from '../lib/errors.js';
+import type { CardVerifier } from '../payments.js';
+
+const Uuid = z.uuid();
+const Reason = z.string().trim().min(3).max(140);
+const Pin = z.string().max(8);
+
+const OpenOrder = z.object({
+  orderType: z.enum(['table', 'bar', 'takeaway']),
+  tableLabel: z.string().trim().min(1).max(20).optional(),
+}).strict();
+
+// Deliberately no price, name or VAT fields: the database decides those.
+const AddLine = z.object({
+  idempotencyKey: Uuid,
+  plu: z.number().int().positive(),
+  qty: z.number().int().min(1).max(999),
+  course: z.enum(['none', 'drinks', 'small', 'large', 'dessert']).optional(),
+  note: z.string().trim().min(1).max(140).optional(),
+}).strict();
+
+const VoidLine = z.object({ reason: Reason, approverPin: Pin.optional() }).strict();
+
+const TakePayment = z.object({
+  idempotencyKey: Uuid,
+  tender: z.enum(['cash', 'card']),
+  amountPence: z.number().int().min(1).max(10_000_000),
+  tenderedPence: z.number().int().min(1).max(10_000_000).optional(),
+  providerRef: z.string().max(100).optional(),
+}).strict();
+
+const NoSale = z.object({ reason: Reason, approverPin: Pin.optional() }).strict();
+
+function ctxOf(req: FastifyRequest): ActorContext {
+  return { siteId: req.device!.siteId, deviceId: req.device!.id, staffId: req.staff!.id };
+}
+
+export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; auth: Auth; cards: CardVerifier }) {
+  const { pool, auth, cards } = opts;
+  app.addHook('preHandler', auth.staffHook);
+
+  /** Supervisor or above approves by entering their own PIN on the till. */
+  async function approverFor(c: pg.PoolClient, req: FastifyRequest, pin: string | undefined): Promise<number | null> {
+    const me = req.staff!;
+    if (roleAtLeast(me.role, 'supervisor')) return null;
+    if (!pin) throw new HttpError(403, 'approval_needed', 'A supervisor or manager needs to approve this');
+    const approver = await auth.staffByPin(c, pin, req.device!.siteId);
+    if (!approver || approver.id === me.id || !roleAtLeast(approver.role, 'supervisor')) {
+      await c.query(`select journal_app_event('approval.refused', $1)`, [{ path: req.routeOptions.url }]);
+      throw new HttpError(403, 'approval_refused', 'That PIN cannot approve this');
+    }
+    return approver.id;
+  }
+
+  async function loadOrder(c: pg.PoolClient, id: string) {
+    const o = await c.query(
+      `select id, order_type, table_label, status, opened_by, opened_at, closed_at,
+              order_due(id) as due_pence, order_paid(id) as paid_pence
+         from guest_order where id = $1`, [id]);
+    if (!o.rows[0]) throw new HttpError(404, 'not_found', 'Order not found');
+    const lines = await c.query(
+      `select id, plu, name, qty, unit_price_pence, line_total_pence, vat_rate_bp, course, note, status,
+              added_by, added_at, voided_by, void_approved_by, void_reason
+         from order_line where order_id = $1 order by added_at, id`, [id]);
+    const payments = await c.query(
+      `select id, tender, amount_pence, tendered_pence, tendered_pence - amount_pence as change_pence,
+              provider_ref, taken_by, taken_at
+         from payment where order_id = $1 order by taken_at, id`, [id]);
+    return { ...o.rows[0], lines: lines.rows, payments: payments.rows };
+  }
+
+  app.get('/v1/menu', async (req) => {
+    const { rows } = await pool.query(
+      `select p.plu, coalesce(sp.name_override, p.name) as name,
+              coalesce(sp.price_pence, p.master_price_pence) as price_pence, p.default_course as course
+         from site_product sp join product p on p.id = sp.product_id
+        where sp.site_id = $1 and sp.available and p.active
+        order by p.plu`, [req.device!.siteId]);
+    return { items: rows };
+  });
+
+  app.post('/v1/orders', async (req) => {
+    const body = OpenOrder.parse(req.body);
+    return withTx(pool, ctxOf(req), async (c) => {
+      const { rows } = await c.query<{ id: string }>(
+        `insert into guest_order (site_id, order_type, table_label, opened_by, opened_device)
+         values (app_site(), $1, $2, app_staff(), app_device()) returning id`,
+        [body.orderType, body.tableLabel ?? null]);
+      return loadOrder(c, rows[0]!.id);
+    });
+  });
+
+  app.get('/v1/orders/:id', async (req) => {
+    const id = Uuid.parse((req.params as { id: string }).id);
+    return withTx(pool, ctxOf(req), (c) => loadOrder(c, id));
+  });
+
+  app.post('/v1/orders/:id/lines', async (req) => {
+    const id = Uuid.parse((req.params as { id: string }).id);
+    const body = AddLine.parse(req.body);
+    return withTx(pool, ctxOf(req), async (c) => {
+      const product = await c.query<{ id: string }>(`select id from product where plu = $1`, [body.plu]);
+      if (!product.rows[0]) throw new HttpError(404, 'not_found', `PLU ${body.plu} not found`);
+      // Safe to retry after a dropped connection: the same key never adds the line twice.
+      const ins = await c.query(
+        `insert into order_line (order_id, site_id, idempotency_key, product_id, plu, name, qty, unit_price_pence,
+                                 vat_code, vat_rate_bp, service_charge_exempt, course, note, added_by, added_device)
+         values ($1, app_site(), $2, $3, 0, '', $4, 0, '', 0, false, $5, $6, 0, app_device())
+         on conflict (order_id, idempotency_key) do nothing returning id`,
+        [id, body.idempotencyKey, product.rows[0].id, body.qty, body.course ?? null, body.note ?? null]);
+      if (!ins.rows[0]) {
+        const prior = await c.query(`select plu, qty from order_line where order_id = $1 and idempotency_key = $2`,
+          [id, body.idempotencyKey]);
+        if (prior.rows[0]?.plu !== body.plu || prior.rows[0]?.qty !== body.qty) {
+          throw new HttpError(409, 'key_reused', 'That request key was already used for a different item');
+        }
+      }
+      return loadOrder(c, id);
+    });
+  });
+
+  app.post('/v1/orders/:id/lines/:lineId/void', async (req) => {
+    const { id, lineId } = z.object({ id: Uuid, lineId: Uuid }).parse(req.params);
+    const body = VoidLine.parse(req.body);
+    return withTx(pool, ctxOf(req), async (c) => {
+      const approver = await approverFor(c, req, body.approverPin);
+      const upd = await c.query(
+        `update order_line set status = 'voided', voided_by = app_staff(), void_approved_by = $3, void_reason = $4
+          where id = $2 and order_id = $1 returning id`,
+        [id, lineId, approver, body.reason]);
+      if (!upd.rows[0]) throw new HttpError(404, 'not_found', 'Line not found');
+      return loadOrder(c, id);
+    });
+  });
+
+  app.post('/v1/orders/:id/payments', async (req) => {
+    const id = Uuid.parse((req.params as { id: string }).id);
+    const body = TakePayment.parse(req.body);
+    const tendered = body.tenderedPence ?? body.amountPence;
+    if (body.tender === 'card') {
+      if (!body.providerRef) throw new HttpError(400, 'bad_request', 'Card payments need the provider reference');
+      if (tendered !== body.amountPence) throw new HttpError(400, 'bad_request', 'Card payments cannot give change');
+      await cards.verify({ providerRef: body.providerRef, amountPence: body.amountPence, siteId: req.device!.siteId });
+    }
+    return withTx(pool, ctxOf(req), async (c) => {
+      await c.query(
+        `insert into payment (order_id, site_id, idempotency_key, tender, amount_pence, tendered_pence,
+                              provider_ref, taken_by, taken_device)
+         values ($1, app_site(), $2, $3, $4, $5, $6, app_staff(), app_device())
+         on conflict (order_id, idempotency_key) do nothing returning id`,
+        [id, body.idempotencyKey, body.tender, body.amountPence, tendered,
+         body.tender === 'card' ? body.providerRef : null]).then(async (ins) => {
+          if (ins.rows[0]) return;
+          const prior = await c.query(`select tender, amount_pence from payment where order_id = $1 and idempotency_key = $2`,
+            [id, body.idempotencyKey]);
+          if (prior.rows[0]?.tender !== body.tender || prior.rows[0]?.amount_pence !== body.amountPence) {
+            throw new HttpError(409, 'key_reused', 'That request key was already used for a different payment');
+          }
+        });
+      return loadOrder(c, id);
+    });
+  });
+
+  app.post('/v1/orders/:id/close', async (req) => {
+    const id = Uuid.parse((req.params as { id: string }).id);
+    return withTx(pool, ctxOf(req), async (c) => {
+      const upd = await c.query(`update guest_order set status = 'closed' where id = $1 returning id`, [id]);
+      if (!upd.rows[0]) throw new HttpError(404, 'not_found', 'Order not found');
+      return loadOrder(c, id);
+    });
+  });
+
+  // Opening the drawer without a sale always needs a reason and supervisor approval.
+  app.post('/v1/drawer/no-sale', async (req) => {
+    const body = NoSale.parse(req.body);
+    return withTx(pool, ctxOf(req), async (c) => {
+      const approver = await approverFor(c, req, body.approverPin);
+      await c.query(`select journal_app_event('drawer.no_sale', $1)`,
+        [{ reason: body.reason, approved_by: approver ?? req.staff!.id }]);
+      return { open: true };
+    });
+  });
+
+  app.get('/v1/journal/verify', async (req) => {
+    if (!roleAtLeast(req.staff!.role, 'manager')) throw new HttpError(403, 'forbidden', 'Managers only');
+    const { rows } = await pool.query<{ broken_at: string | null }>('select journal_verify() as broken_at');
+    const brokenAt = rows[0]?.broken_at ?? null;
+    return { intact: brokenAt === null, brokenAt };
+  });
+}

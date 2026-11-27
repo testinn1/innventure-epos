@@ -1,0 +1,95 @@
+# Security and fraud controls
+
+The EPOS handles money at nine sites, so it is built on the assumption that something will
+go wrong: a till gets stolen, a staff member tries to pocket cash, a password leaks, or a bug
+or a bad dependency gets into the API. Each control below is enforced in the **database**
+wherever possible, so it still holds if the API itself is compromised. Every one has a test in
+`test/security.test.ts`.
+
+## Fraud: what a dishonest user cannot do
+
+| Attempt | What stops it | Where |
+|---|---|---|
+| Ring an item in at a lower price | The till sends only PLU and quantity. The database fills in name, price and VAT from the back office, overwriting anything else, at insert time. | `order_line_before_insert` trigger |
+| Edit a price or quantity after ringing it in | Sale lines can never be edited, only voided. The API role has no UPDATE on those columns at all. | column grants, `order_line_before_update` |
+| Delete a line, an order or a payment | No DELETE grant, plus triggers that refuse DELETE and TRUNCATE even for the owner. | `forbid_change` triggers |
+| Void a drink and keep the cash | Team members need a supervisor or manager to approve with **their own** PIN at **that** site. Nobody can approve their own void. Every void records who, who approved and why. | `order_line_before_update`, `staff_can_approve` |
+| Open the drawer for no sale | Needs a reason and supervisor approval; journaled. | `/v1/drawer/no-sale` |
+| Close a bill without the money | An order can only close when payments equal the total exactly. Payments over the amount due are refused; cash change is recorded separately. | `guest_order_before_update`, `payment_before_insert` |
+| Claim a card payment that never happened | Card payments are accepted only after the card provider confirms them (Dojo adapter). Production refuses card payments until that adapter is live. | `src/payments.ts` |
+| Use one real card payment to settle two bills | A provider reference can be used once, ever. | `payment_provider_ref_once` index |
+| Change a closed bill | Closed orders, their lines and payments are frozen. | triggers |
+| Ring things in under someone else's name | Who did it is taken from the signed-in session, not from what the till sends. | `app_staff()`, `app_device()` |
+| Quietly change a price in the back office | Every product and site price change is journaled with old and new price. | `journal_price` trigger |
+| Cover tracks by editing history | See the journal, below. | |
+
+## The journal
+
+Every sale, void, payment, close, price change, sign-in, failed PIN and no-sale is written to
+an append-only journal.
+
+- Sale events are written by database triggers. The API cannot skip them and cannot write
+  them itself; it may only add a short fixed list of its own events (sign-ins, no-sale).
+- Each entry contains a SHA-256 hash of the previous entry, so the entries form a chain.
+  Changing, removing or reordering any past entry breaks every hash after it.
+- UPDATE, DELETE and TRUNCATE on the journal are refused, even for the database owner.
+- `GET /v1/journal/verify` (managers) recomputes the whole chain and reports the first broken
+  entry. The test suite proves it catches tampering by someone with full database access who
+  switches the guard off.
+- **To do before go-live:** copy each day's final hash off the database (to a separate store
+  Innventure controls), so even a full rebuild of the chain by a database administrator would
+  be detectable.
+
+## Access: who can do what
+
+- **Tills are enrolled devices.** An admin creates a device with a one-time, 15-minute
+  enrolment code; the till swaps it for a 256-bit secret. Only a keyed hash of the secret is
+  stored. A lost or stolen till is revoked with one command and stops working immediately.
+- **Staff sign in by PIN on an enrolled till.** PINs are unique and stored only as a keyed
+  hash (HMAC with a secret "pepper" held outside the database), so a copy of the database does
+  not reveal PINs. After 5 wrong PINs the till locks for 5 minutes, and every failure is
+  journaled.
+- **Sessions are tied to the till they were issued on** and expire after 12 hours (signed
+  tokens). Role and active status are re-read on every request, so removing someone or
+  changing their role takes effect at once.
+- **Each site sees only its own orders.** Postgres row-level security enforces it, keyed on
+  the site of the signed-in till.
+- **The API runs as a restricted database role** (`epos_app`) that owns nothing, cannot
+  DELETE, cannot create objects, and can UPDATE only a handful of named columns. Migrations and
+  admin tasks use a separate owner role that the running API never has.
+- Admin tasks (create till, create staff, revoke) are command-line only, run from a trusted
+  machine. There is no admin web endpoint to attack.
+
+## Protecting the service
+
+- Strict input validation on every request (unknown fields are rejected), 32 KB body limit.
+- Rate limits everywhere, and tighter ones on PIN sign-in and enrolment.
+- Security headers (CSP, HSTS, no framing, no sniffing), and CORS limited to named origins.
+- Errors never return stack traces, SQL or internal detail. Logs never contain PINs, device
+  secrets or session tokens.
+- Database statement and idle-transaction timeouts, so one stuck request cannot hold locks.
+- Money is integer pence everywhere. No floating point.
+- Safe retries: every sale line and payment carries a request key, so a till that retries
+  after a dropped connection never double-charges.
+
+## Supply chain and malware
+
+- Seven runtime dependencies, all widely used, pinned to exact versions with a lockfile.
+- `ignore-scripts=true`: package install scripts never run, which blocks the most common way
+  malicious npm packages execute.
+- `npm audit` runs in CI and fails the build on known vulnerabilities; Dependabot raises
+  update pull requests weekly.
+- Secrets come only from the environment, must each be at least 32 random bytes and
+  different from each other, and the service refuses to start otherwise.
+
+## Still to do before live use
+
+1. Dojo adapter: verify card payments against Dojo (payment intent or terminal session) for
+   amount and site, and handle refunds as separate, approved, journaled records.
+2. Off-database copy of daily journal hashes (above).
+3. Refunds, discounts, comps and staff meals, each with approval rules and limits per role.
+4. Cash-up: expected versus counted cash per drawer, with variances journaled.
+5. Reports that surface patterns: voids, no-sales and discounts by staff member and shift.
+6. Session revocation list (to end a session before it expires, e.g. on clock-out).
+7. Independent penetration test before the Rusty Gun pilot.
+8. Backups with point-in-time recovery on Railway, tested by restoring.

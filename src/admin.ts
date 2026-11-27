@@ -1,0 +1,68 @@
+// Admin tasks run from a trusted machine with the owner database URL, not over the API.
+//   npm run admin -- device:create RUSTY "Bar till 1"
+//   npm run admin -- staff:create "Sam Smith" RUSTY team
+//   npm run admin -- device:revoke <device-id>
+import { randomInt } from 'node:crypto';
+import pg from 'pg';
+import { enrolmentCode, keyedHash } from './lib/secrets.js';
+
+const ROLES = ['team', 'supervisor', 'manager', 'admin'];
+
+function need(name: string): string {
+  const v = process.env[name];
+  if (!v) throw new Error(`${name} is not set`);
+  return v;
+}
+
+export async function createDevice(c: pg.ClientBase, devicePepper: string, siteCode: string, name: string) {
+  const code = enrolmentCode();
+  const { rows } = await c.query<{ id: string }>(
+    `insert into device (site_id, name, enrol_code_hash, enrol_expires_at)
+     select id, $2, $3, now() + interval '15 minutes' from site where code = $1 and active returning id`,
+    [siteCode, name, keyedHash(devicePepper, `enrol:${code}`)]);
+  if (!rows[0]) throw new Error(`No active site ${siteCode}`);
+  return { deviceId: rows[0].id, code };
+}
+
+export async function createStaff(c: pg.ClientBase, pinPepper: string, name: string, siteCode: string, role: string, pin?: string) {
+  if (!ROLES.includes(role)) throw new Error(`Role must be one of ${ROLES.join(', ')}`);
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const p = pin ?? String(randomInt(0, 1_000_000)).padStart(6, '0');
+    const res = await c.query<{ id: string }>(
+      `insert into staff (display_name, pin_lookup) values ($1, $2) on conflict (pin_lookup) do nothing returning id`,
+      [name, keyedHash(pinPepper, p)]);
+    if (!res.rows[0]) {
+      if (pin) throw new Error('That PIN is already in use');
+      continue;
+    }
+    const site = await c.query(
+      `insert into staff_site (staff_id, site_id, role) select $1, id, $3 from site where code = $2 returning site_id`,
+      [res.rows[0].id, siteCode, role]);
+    if (!site.rows[0]) throw new Error(`No site ${siteCode}`);
+    return { staffId: Number(res.rows[0].id), pin: p };
+  }
+  throw new Error('Could not find a free PIN');
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const [cmd, ...args] = process.argv.slice(2);
+  const c = new pg.Client({ connectionString: need('DATABASE_OWNER_URL') });
+  await c.connect();
+  try {
+    if (cmd === 'device:create' && args.length === 2) {
+      const r = await createDevice(c, need('DEVICE_TOKEN_PEPPER'), args[0]!, args[1]!);
+      console.log(`Device ${r.deviceId}\nEnrolment code (valid 15 minutes, once): ${r.code}`);
+    } else if (cmd === 'device:revoke' && args.length === 1) {
+      const r = await c.query(`update device set revoked_at = now() where id = $1 and revoked_at is null`, [args[0]]);
+      console.log(r.rowCount ? 'Revoked' : 'No such active device');
+    } else if (cmd === 'staff:create' && args.length === 3) {
+      const r = await createStaff(c, need('PIN_PEPPER'), args[0]!, args[1]!, args[2]!);
+      console.log(`Staff ${r.staffId}\nPIN (tell them in person, shown once): ${r.pin}`);
+    } else {
+      console.log('Usage: device:create <SITE> <name> | device:revoke <id> | staff:create <name> <SITE> <role>');
+      process.exitCode = 1;
+    }
+  } finally {
+    await c.end();
+  }
+}

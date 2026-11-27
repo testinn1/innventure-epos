@@ -1,0 +1,52 @@
+import cors from '@fastify/cors';
+import helmet from '@fastify/helmet';
+import rateLimit from '@fastify/rate-limit';
+import Fastify from 'fastify';
+import type pg from 'pg';
+import { ZodError } from 'zod';
+import { makeAuth } from './auth.js';
+import type { Config } from './config.js';
+import { toHttp } from './lib/errors.js';
+import { makeCardVerifier, type CardVerifier } from './payments.js';
+import { authRoutes } from './routes/auth.js';
+import { orderRoutes } from './routes/orders.js';
+
+export async function buildApp(cfg: Config, pool: pg.Pool, deps: { cards?: CardVerifier } = {}) {
+  const app = Fastify({
+    bodyLimit: 32 * 1024,
+    trustProxy: cfg.NODE_ENV === 'production', // Railway's proxy sets X-Forwarded-For
+    logger: cfg.NODE_ENV === 'test' ? false : {
+      level: 'info',
+      // Never write secrets to the logs.
+      redact: { paths: ['req.headers.authorization', 'req.headers["x-device-token"]', 'req.headers.cookie'], censor: '[hidden]' },
+    },
+  });
+
+  await app.register(helmet, { contentSecurityPolicy: { directives: { defaultSrc: ["'none'"], frameAncestors: ["'none'"] } } });
+  await app.register(cors, { origin: cfg.allowedOrigins, credentials: false });
+  await app.register(rateLimit, {
+    max: 600 * cfg.RATE_LIMIT_SCALE,
+    timeWindow: '1 minute',
+    // Count per device where there is one, otherwise per address.
+    keyGenerator: (req) => (typeof req.headers['x-device-token'] === 'string'
+      ? `d:${req.headers['x-device-token'].slice(0, 16)}` : `ip:${req.ip}`),
+  });
+
+  app.setErrorHandler((err, req, reply) => {
+    if (err instanceof ZodError) {
+      return reply.status(400).send({ error: 'bad_request', message: 'Some details are missing or not valid' });
+    }
+    const { status, body } = toHttp(err);
+    if (status >= 500) req.log.error({ err }, 'request failed');
+    return reply.status(status).send(body);
+  });
+  app.setNotFoundHandler((_req, reply) => reply.status(404).send({ error: 'not_found', message: 'Not found' }));
+
+  const auth = makeAuth(cfg, pool);
+  const cards = deps.cards ?? makeCardVerifier(cfg);
+
+  app.get('/health', async () => ({ ok: true }));
+  await app.register(authRoutes, { cfg, pool, auth });
+  await app.register(orderRoutes, { pool, auth, cards });
+  return app;
+}

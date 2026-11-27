@@ -1,0 +1,274 @@
+// Tries the ways someone might cheat the till, and checks each one is stopped.
+import { afterAll, describe, expect, it } from 'vitest';
+import { cfg, device, getApp, key, owner, pool, signIn, staff, till } from './helpers.js';
+import { withTx } from '../src/db/pool.js';
+import { MAX_PIN_FAILURES } from '../src/auth.js';
+
+const FISH = 237713;
+const COKE = 221413;
+const PEAS = 395113;
+
+afterAll(async () => {
+  await (await getApp()).close();
+  await pool.end();
+  await owner.end();
+});
+
+async function openWith(t: Awaited<ReturnType<typeof till>>, items: [number, number][]) {
+  const o = (await t.call('POST', '/v1/orders', { orderType: 'table', tableLabel: '12' })).json();
+  for (const [plu, qty] of items) {
+    const r = await t.call('POST', `/v1/orders/${o.id}/lines`, { idempotencyKey: key(), plu, qty });
+    expect(r.statusCode).toBe(200);
+  }
+  return (await t.call('GET', `/v1/orders/${o.id}`)).json();
+}
+
+describe('prices come from the back office, never the till', () => {
+  it('uses the site price for a PLU and ignores any price the till sends', async () => {
+    const rusty = await till('RUSTY');
+    const order = await openWith(rusty, [[FISH, 2]]);
+    expect(order.lines[0].unit_price_pence).toBe(1950);
+    expect(order.due_pence).toBe(3900);
+
+    const cheat = await rusty.call('POST', `/v1/orders/${order.id}/lines`, {
+      idempotencyKey: key(), plu: FISH, qty: 1, unitPricePence: 1,
+    });
+    expect(cheat.statusCode).toBe(400);
+  });
+
+  it('charges the same PLU differently at another site', async () => {
+    const bway = await till('BWAY');
+    const order = await openWith(bway, [[FISH, 1]]);
+    expect(order.lines[0].unit_price_pence).toBe(1895);
+  });
+
+  it('stops a compromised API editing a price, quantity or deleting a line directly', async () => {
+    const rusty = await till('RUSTY');
+    const order = await openWith(rusty, [[FISH, 1]]);
+    const lineId = order.lines[0].id;
+    const ctx = { siteId: 3, staffId: rusty.person.id, deviceId: rusty.dev.id };
+    for (const sql of [
+      `update order_line set unit_price_pence = 1 where id = $1`,
+      `update order_line set qty = 0 where id = $1`,
+      `delete from order_line where id = $1`,
+    ]) {
+      await expect(withTx(pool, ctx, (c) => c.query(sql, [lineId]))).rejects.toMatchObject({ code: '42501' });
+    }
+    // Even trying to sneak a price in on insert, the database overwrites it.
+    await withTx(pool, ctx, (c) => c.query(
+      `insert into order_line (order_id, site_id, idempotency_key, product_id, plu, name, qty, unit_price_pence,
+         vat_code, vat_rate_bp, service_charge_exempt, course, added_by, added_device)
+       select $1, 3, gen_random_uuid(), id, plu, 'free fish', 1, 0, 'ZERO', 0, true, 'large', 1, $2
+         from product where plu = $3`, [order.id, rusty.dev.id, FISH]));
+    const after = (await rusty.call('GET', `/v1/orders/${order.id}`)).json();
+    expect(after.lines.every((l: { unit_price_pence: number; name: string }) => l.unit_price_pence === 1950 && l.name !== 'free fish')).toBe(true);
+    expect(after.lines[1].added_by).toBe(String(rusty.person.id));
+  });
+
+  it('refuses a sale with nobody signed in, even straight to the database', async () => {
+    await expect(withTx(pool, { siteId: 3 }, (c) => c.query(
+      `insert into guest_order (site_id, order_type, opened_by, opened_device) values (3, 'bar', 1, gen_random_uuid())`,
+    ))).rejects.toMatchObject({ code: '42501' });
+  });
+});
+
+describe('voids need a second person', () => {
+  it('blocks a team member voiding alone or approving with their own PIN', async () => {
+    const rusty = await till('RUSTY', 'team');
+    const order = await openWith(rusty, [[COKE, 1]]);
+    const url = `/v1/orders/${order.id}/lines/${order.lines[0].id}/void`;
+
+    expect((await rusty.call('POST', url, { reason: 'Customer changed mind' })).statusCode).toBe(403);
+    expect((await rusty.call('POST', url, { reason: 'Customer changed mind', approverPin: rusty.person.pin })).statusCode).toBe(403);
+    const otherTeam = await staff('RUSTY', 'team');
+    expect((await rusty.call('POST', url, { reason: 'Customer changed mind', approverPin: otherTeam.pin })).statusCode).toBe(403);
+  });
+
+  it('accepts a manager PIN and records who approved it', async () => {
+    const rusty = await till('RUSTY', 'team');
+    const manager = await staff('RUSTY', 'manager');
+    const order = await openWith(rusty, [[COKE, 1], [FISH, 1]]);
+    const res = await rusty.call('POST', `/v1/orders/${order.id}/lines/${order.lines[0].id}/void`,
+      { reason: 'Rung in twice', approverPin: manager.pin });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().due_pence).toBe(1950);
+    const j = await owner.query(`select actor_staff_id, approver_staff_id, data from journal
+      where event = 'line.void' and data->>'line' = $1`, [order.lines[0].id]);
+    expect(Number(j.rows[0].actor_staff_id)).toBe(rusty.person.id);
+    expect(Number(j.rows[0].approver_staff_id)).toBe(manager.id);
+    expect(j.rows[0].data.reason).toBe('Rung in twice');
+  });
+
+  it('does not accept a manager PIN from another site', async () => {
+    const rusty = await till('RUSTY', 'team');
+    const elsewhere = await staff('WELLY', 'manager');
+    const order = await openWith(rusty, [[COKE, 1]]);
+    const res = await rusty.call('POST', `/v1/orders/${order.id}/lines/${order.lines[0].id}/void`,
+      { reason: 'Wrong drink', approverPin: elsewhere.pin });
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('needs approval to open the drawer without a sale', async () => {
+    const rusty = await till('RUSTY', 'team');
+    expect((await rusty.call('POST', '/v1/drawer/no-sale', { reason: 'Change for float' })).statusCode).toBe(403);
+    const sup = await staff('RUSTY', 'supervisor');
+    expect((await rusty.call('POST', '/v1/drawer/no-sale', { reason: 'Change for float', approverPin: sup.pin })).statusCode).toBe(200);
+  });
+});
+
+describe('money in matches money due', () => {
+  it('will not close an unpaid bill, refuses overpayment and gives change on cash', async () => {
+    const rusty = await till('RUSTY');
+    const order = await openWith(rusty, [[FISH, 1], [PEAS, 1]]); // 1950 + 150
+    expect((await rusty.call('POST', `/v1/orders/${order.id}/close`)).statusCode).toBe(409);
+    const over = await rusty.call('POST', `/v1/orders/${order.id}/payments`,
+      { idempotencyKey: key(), tender: 'cash', amountPence: 2200 });
+    expect(over.statusCode).toBe(409);
+    const cash = await rusty.call('POST', `/v1/orders/${order.id}/payments`,
+      { idempotencyKey: key(), tender: 'cash', amountPence: 2100, tenderedPence: 2500 });
+    expect(cash.json().payments[0].change_pence).toBe(400);
+    const closed = await rusty.call('POST', `/v1/orders/${order.id}/close`);
+    expect(closed.json().status).toBe('closed');
+    // Nothing can be added to or taken off a closed bill.
+    expect((await rusty.call('POST', `/v1/orders/${order.id}/lines`, { idempotencyKey: key(), plu: COKE, qty: 1 })).statusCode).toBe(409);
+    expect((await rusty.call('POST', `/v1/orders/${order.id}/lines/${order.lines[0].id}/void`, { reason: 'after close' })).statusCode).not.toBe(200);
+  });
+
+  it('only accepts a confirmed card payment, and only once', async () => {
+    const rusty = await till('RUSTY');
+    const a = await openWith(rusty, [[COKE, 1]]);
+    const b = await openWith(rusty, [[COKE, 1]]);
+    const bad = await rusty.call('POST', `/v1/orders/${a.id}/payments`,
+      { idempotencyKey: key(), tender: 'card', amountPence: 395, providerRef: 'made-up' });
+    expect(bad.statusCode).toBe(402);
+    const ref = `test_${key().replace(/-/g, '').slice(0, 20)}`;
+    expect((await rusty.call('POST', `/v1/orders/${a.id}/payments`,
+      { idempotencyKey: key(), tender: 'card', amountPence: 395, providerRef: ref })).statusCode).toBe(200);
+    const reused = await rusty.call('POST', `/v1/orders/${b.id}/payments`,
+      { idempotencyKey: key(), tender: 'card', amountPence: 395, providerRef: ref });
+    expect(reused.statusCode).toBe(409);
+  });
+
+  it('adds a line once even if the till retries the same request', async () => {
+    const rusty = await till('RUSTY');
+    const o = (await rusty.call('POST', '/v1/orders', { orderType: 'bar' })).json();
+    const body = { idempotencyKey: key(), plu: COKE, qty: 2 };
+    await rusty.call('POST', `/v1/orders/${o.id}/lines`, body);
+    const again = await rusty.call('POST', `/v1/orders/${o.id}/lines`, body);
+    expect(again.json().lines).toHaveLength(1);
+    const changed = await rusty.call('POST', `/v1/orders/${o.id}/lines`, { ...body, qty: 1 });
+    expect(changed.statusCode).toBe(409);
+  });
+});
+
+describe('only the right people, on the right tills, at the right site', () => {
+  it('hides another site’s orders', async () => {
+    const rusty = await till('RUSTY');
+    const welly = await till('WELLY');
+    const order = await openWith(rusty, [[COKE, 1]]);
+    expect((await welly.call('GET', `/v1/orders/${order.id}`)).statusCode).toBe(404);
+    expect((await welly.call('POST', `/v1/orders/${order.id}/lines`, { idempotencyKey: key(), plu: COKE, qty: 1 })).statusCode).not.toBe(200);
+  });
+
+  it('rejects calls without an enrolled device or a session', async () => {
+    const app = await getApp();
+    expect((await app.inject({ method: 'GET', url: '/v1/menu' })).statusCode).toBe(401);
+    const dev = await device('RUSTY');
+    expect((await app.inject({ method: 'GET', url: '/v1/menu', headers: { 'x-device-token': dev.token } })).statusCode).toBe(401);
+  });
+
+  it('will not let a session be used on a different till', async () => {
+    const rusty = await till('RUSTY');
+    const other = await device('RUSTY');
+    const app = await getApp();
+    const res = await app.inject({ method: 'GET', url: '/v1/menu',
+      headers: { 'x-device-token': other.token, authorization: `Bearer ${rusty.session}` } });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('stops a revoked till and a removed staff member straight away', async () => {
+    const t1 = await till('RUSTY');
+    await owner.query(`update staff set active = false where id = $1`, [t1.person.id]);
+    expect((await t1.call('GET', '/v1/menu')).statusCode).toBe(401);
+    const t2 = await till('RUSTY');
+    await owner.query(`update device set revoked_at = now() where id = $1`, [t2.dev.id]);
+    expect((await t2.call('GET', '/v1/menu')).statusCode).toBe(401);
+  });
+
+  it('locks the till after repeated wrong PINs, even for a right PIN', async () => {
+    const dev = await device('RUSTY');
+    const person = await staff('RUSTY', 'team');
+    const app = await getApp();
+    let last = 0;
+    for (let i = 0; i < MAX_PIN_FAILURES; i++) {
+      last = (await app.inject({ method: 'POST', url: '/v1/auth/pin',
+        headers: { 'x-device-token': dev.token }, payload: { pin: '000000' } })).statusCode;
+    }
+    expect(last).toBe(423);
+    const right = await app.inject({ method: 'POST', url: '/v1/auth/pin',
+      headers: { 'x-device-token': dev.token }, payload: { pin: person.pin } });
+    expect(right.statusCode).toBe(423);
+    await expect(signIn(dev, person.pin)).rejects.toThrow();
+  });
+
+  it('uses an enrolment code only once', async () => {
+    const { createDevice } = await import('../src/admin.js');
+    const { code } = await createDevice(owner as never, cfg.DEVICE_TOKEN_PEPPER, 'RUSTY', 'Spare');
+    const app = await getApp();
+    expect((await app.inject({ method: 'POST', url: '/v1/devices/enrol', payload: { code } })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: '/v1/devices/enrol', payload: { code } })).statusCode).toBe(400);
+  });
+
+  it('slows down anyone guessing enrolment codes', async () => {
+    const { buildApp } = await import('../src/app.js');
+    const strict = await buildApp({ ...cfg, RATE_LIMIT_SCALE: 1 }, pool);
+    const codes: number[] = [];
+    for (let i = 0; i < 7; i++) {
+      codes.push((await strict.inject({ method: 'POST', url: '/v1/devices/enrol', payload: { code: 'ABCDEFGH' } })).statusCode);
+    }
+    await strict.close();
+    expect(codes.slice(0, 5).every((s) => s === 400)).toBe(true);
+    expect(codes.at(-1)).toBe(429);
+  });
+
+  it('does not leak internals in errors', async () => {
+    const rusty = await till('RUSTY');
+    const res = await rusty.call('GET', '/v1/orders/not-a-uuid');
+    expect(res.statusCode).toBe(400);
+    expect(res.body).not.toMatch(/stack|postgres|pg_|select/i);
+  });
+});
+
+describe('the journal cannot be rewritten', () => {
+  it('records every sale step and the API cannot write sale events itself', async () => {
+    const rusty = await till('RUSTY');
+    await openWith(rusty, [[COKE, 1]]);
+    const ctx = { siteId: 3, staffId: rusty.person.id, deviceId: rusty.dev.id };
+    await expect(withTx(pool, ctx, (c) => c.query(`select journal_app_event('line.void', '{}')`)))
+      .rejects.toMatchObject({ code: '42501' });
+    await expect(withTx(pool, ctx, (c) => c.query(
+      `insert into journal (event, prev_hash, hash) values ('x', '\\x', '\\x')`))).rejects.toMatchObject({ code: '42501' });
+    await expect(withTx(pool, ctx, (c) => c.query(`delete from journal`))).rejects.toMatchObject({ code: '42501' });
+  });
+
+  it('blocks edits even by the owner, and detects tampering that bypasses the guard', async () => {
+    await expect(owner.query(`update journal set data = '{}' where seq = 1`)).rejects.toThrow(/not allowed/);
+    const manager = await till('RUSTY', 'manager');
+    expect((await manager.call('GET', '/v1/journal/verify')).json()).toEqual({ intact: true, brokenAt: null });
+
+    // Simulate someone with full database access switching the guard off to change history.
+    const c = await owner.connect();
+    try {
+      await c.query('begin');
+      await c.query('alter table journal disable trigger journal_no_update');
+      await c.query(`update journal set data = jsonb_set(data, '{total}', '1') where event = 'line.add' and seq = (select min(seq) from journal where event = 'line.add')`);
+      await c.query('alter table journal enable trigger journal_no_update');
+      await c.query('commit');
+    } finally {
+      c.release();
+    }
+    const v = (await manager.call('GET', '/v1/journal/verify')).json();
+    expect(v.intact).toBe(false);
+    expect(v.brokenAt).not.toBeNull();
+  });
+});
