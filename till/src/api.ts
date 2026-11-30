@@ -29,6 +29,22 @@ export interface KitchenFeed {
   cookNow: { name: string; qty: number }[]; comingUp: { name: string; qty: number }[];
 }
 
+export interface PrinterStatus {
+  hubSecondsSinceSeen: number | null;
+  printers: { id: string; name: string; station: string; waiting: number; oldest_seconds: number; failed_last_hour: number; last_error: string | null }[];
+}
+
+/** A plain-English warning if tickets are not printing, or null if all is well. */
+export function printWarning(s: PrinterStatus | null): string | null {
+  if (!s || s.printers.length === 0) return null;
+  if (s.hubSecondsSinceSeen === null || s.hubSecondsSinceSeen > 60) return 'Printing is offline: check the hub PC is on. The kitchen screen still works.';
+  const stuck = s.printers.find((p) => p.waiting > 0 && p.oldest_seconds > 30);
+  if (stuck) return `${stuck.name} printer is not printing${stuck.last_error ? `: ${stuck.last_error}` : ''}. Check it is on, has paper and is connected.`;
+  const failed = s.printers.find((p) => p.failed_last_hour > 0);
+  if (failed) return `Some tickets did not print on ${failed.name} in the last hour. Check the kitchen has them.`;
+  return null;
+}
+
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
 }
@@ -108,6 +124,7 @@ export const api = {
   away: (orderId: string, course?: FoodCourse) => call<Order>('POST', `/v1/orders/${orderId}/away`, course ? { course } : {}),
   removeService: (orderId: string, reason: string, approverPin?: string) =>
     call<Order>('POST', `/v1/orders/${orderId}/service-charge/remove`, { reason, ...(approverPin ? { approverPin } : {}) }),
+  printerStatus: () => call<PrinterStatus>('GET', '/v1/printers/status'),
   kitchen: () => call<KitchenFeed>('GET', '/v1/kitchen'),
   bump: (orderId: string, course: Course) => call<{ done: number }>('POST', '/v1/kitchen/bump', { orderId, course }),
   close: (orderId: string) => call<Order>('POST', `/v1/orders/${orderId}/close`),

@@ -1,11 +1,15 @@
 // Admin tasks run from a trusted machine with the owner database URL, not over the API.
 //   npm run admin -- device:create RUSTY "Bar till 1"
 //   npm run admin -- screen:create RUSTY "Pass screen" kitchen      (kitchen or bar)
+//   npm run admin -- hub:create RUSTY "Office PC"
+//   npm run admin -- printer:add RUSTY "Kitchen" kitchen 192.168.1.50 impact 40 "Bixolon SRP-275III"
+//   npm run admin -- printer:test RUSTY "Kitchen"
 //   npm run admin -- staff:create "Sam Smith" RUSTY team
 //   npm run admin -- device:revoke <device-id>
 import { randomInt } from 'node:crypto';
 import pg from 'pg';
 import { enrolmentCode, keyedHash } from './lib/secrets.js';
+import { testTicket } from './print/tickets.js';
 
 const ROLES = ['team', 'supervisor', 'manager', 'admin'];
 
@@ -16,12 +20,12 @@ function need(name: string): string {
 }
 
 export async function createDevice(c: pg.ClientBase, devicePepper: string, siteCode: string, name: string,
-  station: 'kitchen' | 'bar' | null = null) {
+  station: 'kitchen' | 'bar' | null = null, hub = false) {
   const code = enrolmentCode();
   const { rows } = await c.query<{ id: string }>(
     `insert into device (site_id, name, enrol_code_hash, enrol_expires_at, kind, station)
      select id, $2, $3, now() + interval '15 minutes', $4, $5 from site where code = $1 and active returning id`,
-    [siteCode, name, keyedHash(devicePepper, `enrol:${code}`), station ? 'kitchen' : 'till', station]);
+    [siteCode, name, keyedHash(devicePepper, `enrol:${code}`), hub ? 'hub' : station ? 'kitchen' : 'till', station]);
   if (!rows[0]) throw new Error(`No active site ${siteCode}`);
   return { deviceId: rows[0].id, code };
 }
@@ -46,6 +50,26 @@ export async function createStaff(c: pg.ClientBase, pinPepper: string, name: str
   throw new Error('Could not find a free PIN');
 }
 
+export async function addPrinter(c: pg.ClientBase, siteCode: string, name: string, station: string, host: string,
+  language: 'escpos' | 'escpos-impact', columns: number, model: string | null) {
+  const { rows } = await c.query<{ id: string }>(
+    `insert into printer (site_id, name, station, host, language, columns, model)
+     select id, $2, $3, $4::inet, $5, $6, $7 from site where code = $1 returning id`,
+    [siteCode, name, station, host, language, columns, model]);
+  if (!rows[0]) throw new Error(`No site ${siteCode}`);
+  return rows[0].id;
+}
+
+export async function testPrint(c: pg.ClientBase, siteCode: string, name: string) {
+  const { rows } = await c.query<{ id: string; site_id: number; station: string; language: 'escpos' | 'escpos-impact'; columns: number }>(
+    `select p.id, p.site_id, p.station, p.language, p.columns from printer p join site s on s.id = p.site_id
+      where s.code = $1 and p.name = $2`, [siteCode, name]);
+  const p = rows[0];
+  if (!p) throw new Error('No such printer');
+  const body = testTicket({ table: '', server: '', at: new Date(), station: p.station, language: p.language, columns: p.columns }, name);
+  await c.query(`insert into print_job (site_id, printer_id, kind, body) values ($1, $2, 'test', $3)`, [p.site_id, p.id, body]);
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const [cmd, ...args] = process.argv.slice(2);
   const c = new pg.Client({ connectionString: need('DATABASE_OWNER_URL') });
@@ -57,6 +81,17 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     } else if (cmd === 'screen:create' && args.length === 3 && ['kitchen', 'bar'].includes(args[2]!)) {
       const r = await createDevice(c, need('DEVICE_TOKEN_PEPPER'), args[0]!, args[1]!, args[2] as 'kitchen' | 'bar');
       console.log(`Screen ${r.deviceId}\nEnrolment code (valid 15 minutes, once): ${r.code}`);
+    } else if (cmd === 'hub:create' && args.length === 2) {
+      const r = await createDevice(c, need('DEVICE_TOKEN_PEPPER'), args[0]!, args[1]!, null, true);
+      console.log(`Hub ${r.deviceId}\nEnrolment code (valid 15 minutes, once): ${r.code}`);
+    } else if (cmd === 'printer:add' && args.length >= 4) {
+      const [site, name, station, host, kind, columns, model] = args;
+      const r = await addPrinter(c, site!, name!, station!, host!, kind === 'impact' ? 'escpos-impact' : 'escpos',
+        columns ? Number(columns) : kind === 'impact' ? 40 : 48, model ?? null);
+      console.log(`Printer ${r}`);
+    } else if (cmd === 'printer:test' && args.length === 2) {
+      await testPrint(c, args[0]!, args[1]!);
+      console.log('Test page queued');
     } else if (cmd === 'device:revoke' && args.length === 1) {
       const r = await c.query(`update device set revoked_at = now() where id = $1 and revoked_at is null`, [args[0]]);
       console.log(r.rowCount ? 'Revoked' : 'No such active device');
@@ -64,7 +99,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       const r = await createStaff(c, need('PIN_PEPPER'), args[0]!, args[1]!, args[2]!);
       console.log(`Staff ${r.staffId}\nPIN (tell them in person, shown once): ${r.pin}`);
     } else {
-      console.log('Usage: device:create <SITE> <name> | screen:create <SITE> <name> kitchen|bar | device:revoke <id> | staff:create <name> <SITE> <role>');
+      console.log('Usage: device:create <SITE> <name> | screen:create <SITE> <name> kitchen|bar | hub:create <SITE> <name> | printer:add <SITE> <name> kitchen|bar|receipt <ip> [impact|thermal] [columns] [model] | printer:test <SITE> <name> | device:revoke <id> | staff:create <name> <SITE> <role>');
       process.exitCode = 1;
     }
   } finally {

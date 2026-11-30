@@ -24,6 +24,7 @@ wherever possible, so it still holds if the API itself is compromised. Every one
 | Change what the kitchen was told | Send and call-away times are set by the database and only move forward. Notes lock once sent; a course cannot move once called. | `order_line_before_update` |
 | Use a kitchen screen to ring things in or take money | Kitchen and bar screens are a separate kind of device. Nobody can sign in on them; they can only read their site's tickets and mark food done. | `requireStaff`, `kitchenRoutes` |
 | Mark food done to hide or alter it | "Done" is set once by the database, only on called items, and cannot carry any other change or be undone. | `order_line_before_update` |
+| Use the site hub as a way into or out of the pub network | The hub only connects to private network addresses on printer ports 9100 to 9109. This is checked by the database when a printer is added and again by the hub before every print. Nobody signs in on a hub; it can only collect and report its own site's print jobs. It has no dependencies to compromise, and its secret is readable only by its own user. | `printer` table, `hub/hub.mjs` |
 | Ring things in under someone else's name | Who did it is taken from the signed-in session, not from what the till sends. | `app_staff()`, `app_device()` |
 | Quietly change a price in the back office | Every product and site price change is journaled with old and new price. | `journal_price` trigger |
 | Cover tracks by editing history | See the journal, below. | |

@@ -65,4 +65,13 @@ export async function screen(site: string, station: 'kitchen' | 'bar' = 'kitchen
   return { id: deviceId, token, call };
 }
 
+export async function hubDevice(site: string) {
+  const a = await getApp();
+  const { code, deviceId } = await createDevice(owner as unknown as pg.ClientBase, cfg.DEVICE_TOKEN_PEPPER, site, `Hub ${randomUUID().slice(0, 4)}`, null, true);
+  const token = (await a.inject({ method: 'POST', url: '/v1/devices/enrol', payload: { code } })).json().deviceToken as string;
+  const call = (method: 'GET' | 'POST', url: string, payload?: object) =>
+    a.inject({ method, url, ...(payload ? { payload } : {}), headers: { 'x-device-token': token } });
+  return { id: deviceId, token, call };
+}
+
 export const key = () => randomUUID();

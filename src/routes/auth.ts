@@ -40,7 +40,7 @@ export async function authRoutes(app: FastifyInstance, opts: { cfg: Config; pool
     config: { rateLimit: { max: 10 * cfg.RATE_LIMIT_SCALE, timeWindow: '1 minute' } },
   }, async (req) => {
     const device = req.device!;
-    if (device.kind !== 'till') throw new HttpError(403, 'not_a_till', 'Nobody signs in on a kitchen screen');
+    if (device.kind !== 'till') throw new HttpError(403, 'not_a_till', 'Nobody signs in on this device');
     const { pin } = PinBody.parse(req.body);
     const ctx = { siteId: device.siteId, deviceId: device.id };
 

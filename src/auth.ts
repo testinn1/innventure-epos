@@ -6,7 +6,7 @@ import { HttpError } from './lib/errors.js';
 import { keyedHash, PIN_PATTERN } from './lib/secrets.js';
 
 export type Role = 'team' | 'supervisor' | 'manager' | 'admin';
-export interface DeviceIdentity { id: string; siteId: number; name: string; kind: 'till' | 'kitchen'; station: 'kitchen' | 'bar' | null }
+export interface DeviceIdentity { id: string; siteId: number; name: string; kind: 'till' | 'kitchen' | 'hub'; station: 'kitchen' | 'bar' | null }
 export interface StaffIdentity { id: number; name: string; role: Role; sessionId: string }
 
 declare module 'fastify' {
@@ -31,7 +31,7 @@ export function makeAuth(cfg: Config, pool: pg.Pool) {
       throw new HttpError(401, 'device_unknown', 'This device is not enrolled');
     }
     const hash = keyedHash(cfg.DEVICE_TOKEN_PEPPER, token);
-    const { rows } = await pool.query<{ id: string; site_id: number; name: string; kind: 'till' | 'kitchen'; station: 'kitchen' | 'bar' | null }>(
+    const { rows } = await pool.query<{ id: string; site_id: number; name: string; kind: 'till' | 'kitchen' | 'hub'; station: 'kitchen' | 'bar' | null }>(
       `select d.id, d.site_id, d.name, d.kind, d.station from device d join site s on s.id = d.site_id
         where d.token_hash = $1 and d.enrolled_at is not null and d.revoked_at is null and s.active`,
       [hash],
@@ -102,11 +102,18 @@ export function makeAuth(cfg: Config, pool: pg.Pool) {
     return device;
   }
 
+  async function requireHub(req: FastifyRequest): Promise<DeviceIdentity> {
+    const device = await requireDevice(req);
+    if (device.kind !== 'hub') throw new HttpError(403, 'not_a_hub', 'This is not a site hub');
+    return device;
+  }
+
+  const hubHook = async (req: FastifyRequest, _reply: FastifyReply) => { await requireHub(req); };
   const kitchenHook = async (req: FastifyRequest, _reply: FastifyReply) => { await requireKitchen(req); };
   const deviceHook = async (req: FastifyRequest, _reply: FastifyReply) => { await requireDevice(req); };
   const staffHook = async (req: FastifyRequest, _reply: FastifyReply) => { await requireStaff(req); };
 
-  return { requireDevice, requireStaff, staffByPin, issueSession, deviceHook, staffHook, kitchenHook };
+  return { requireDevice, requireStaff, staffByPin, issueSession, deviceHook, staffHook, kitchenHook, hubHook };
 }
 
 export type Auth = ReturnType<typeof makeAuth>;

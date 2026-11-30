@@ -5,6 +5,7 @@ import { roleAtLeast, type Auth } from '../auth.js';
 import { withTx, type ActorContext } from '../db/pool.js';
 import { HttpError } from '../lib/errors.js';
 import type { CardVerifier } from '../payments.js';
+import { queueTickets } from '../print/queue.js';
 
 const Uuid = z.uuid();
 const Reason = z.string().trim().min(3).max(140);
@@ -167,11 +168,13 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
     const body = VoidLine.parse(req.body);
     return withTx(pool, ctxOf(req), async (c) => {
       const approver = await approverFor(c, req, body.approverPin);
-      const upd = await c.query(
+      const upd = await c.query<{ id: string; sent_at: string | null }>(
         `update order_line set status = 'voided', voided_by = app_staff(), void_approved_by = $3, void_reason = $4
-          where id = $2 and order_id = $1 returning id`,
+          where id = $2 and order_id = $1 returning id, sent_at`,
         [id, lineId, approver, body.reason]);
       if (!upd.rows[0]) throw new HttpError(404, 'not_found', 'Line not found');
+      // Only tell the kitchen about a void if they already have the item.
+      if (upd.rows[0].sent_at) await queueTickets(c, id, 'void', [lineId], { reason: body.reason });
       return loadOrder(c, id);
     });
   });
@@ -195,7 +198,7 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
   app.post('/v1/orders/:id/send', async (req) => {
     const id = Uuid.parse((req.params as { id: string }).id);
     return withTx(pool, ctxOf(req), async (c) => {
-      const sent = await c.query(
+      const sent = await c.query<{ id: string }>(
         `update order_line set sent_at = now() where order_id = $1 and status = 'active' and sent_at is null returning id`, [id]);
       if (sent.rowCount === 0) throw new HttpError(409, 'nothing_to_send', 'Nothing new to send');
       await c.query(
@@ -210,6 +213,7 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
                            and sent_at is not null and away_at is null and course = $2`, [id, next.rows[0].course]);
         }
       }
+      await queueTickets(c, id, 'send', sent.rows.map((r) => r.id));
       return loadOrder(c, id);
     });
   });
@@ -223,10 +227,11 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
       if (!course || !(FOOD_COURSES as readonly string[]).includes(course)) {
         throw new HttpError(409, 'nothing_held', 'No course is waiting to be called');
       }
-      const upd = await c.query(
+      const upd = await c.query<{ id: string }>(
         `update order_line set away_at = now() where order_id = $1 and status = 'active'
             and sent_at is not null and away_at is null and course = $2 returning id`, [id, course]);
       if (upd.rowCount === 0) throw new HttpError(409, 'nothing_held', 'That course is not waiting to be called');
+      await queueTickets(c, id, 'away', upd.rows.map((r) => r.id), { course });
       return loadOrder(c, id);
     });
   });
@@ -291,6 +296,22 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
       return { open: true };
     });
   });
+
+  // Lets tills warn staff when tickets are not printing.
+  app.get('/v1/printers/status', async (req) => withTx(pool, ctxOf(req), async (c) => {
+    const printers = (await c.query(
+      `select p.id, p.name, p.station,
+              count(j.id) filter (where j.status in ('queued', 'claimed'))::int as waiting,
+              coalesce(extract(epoch from now() - min(j.created_at) filter (where j.status in ('queued', 'claimed'))), 0)::int as oldest_seconds,
+              count(j.id) filter (where j.status = 'failed' and j.created_at > now() - interval '1 hour')::int as failed_last_hour,
+              (array_agg(j.error order by j.id desc) filter (where j.error is not null))[1] as last_error
+         from printer p left join print_job j on j.printer_id = p.id and j.created_at > now() - interval '12 hours'
+        where p.active group by p.id order by p.name`)).rows;
+    const hub = (await c.query<{ seconds: number | null }>(
+      `select extract(epoch from now() - max(last_seen_at))::int as seconds from device
+        where kind = 'hub' and site_id = app_site() and revoked_at is null`)).rows[0];
+    return { hubSecondsSinceSeen: hub?.seconds ?? null, printers };
+  }));
 
   app.get('/v1/journal/verify', async (req) => {
     if (!roleAtLeast(req.staff!.role, 'manager')) throw new HttpError(403, 'forbidden', 'Managers only');

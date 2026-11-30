@@ -146,3 +146,6 @@ button.row.service { width: 100%; background: transparent; border: 0; padding: 0
 .ktotal { display: grid; grid-template-columns: 40px 1fr; font-size: 17px; font-weight: 600; padding: 4px 0; }
 .kq { font-size: 22px; font-weight: 800; color: var(--accent); }
 .ktotal.muted .kq { color: var(--muted); }
+
+.print-warning { grid-column: 1 / -1; background: #3A2320; border-bottom: 1px solid var(--danger); color: #FFD9D3; padding: 10px 16px; font-weight: 600; }
+.till:has(.print-warning) { grid-template-rows: 56px auto 1fr; }

@@ -30,6 +30,7 @@ jobs:
       - run: npm audit --omit=dev --audit-level=moderate
       - run: npm run typecheck
       - run: npm test
+      - run: node --check hub/hub.mjs
       - name: Till app
         working-directory: till
         run: |

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  api, canApprove, COURSES, courseLabel, money, QUICK_NOTES, tableName,
+  api, canApprove, COURSES, courseLabel, money, printWarning, QUICK_NOTES, tableName,
+  type PrinterStatus,
   type Course, type FoodCourse, type Line, type Me, type MenuItem, type Order, type OrderSummary,
 } from './api';
 import { PinPad } from './PinPad';
@@ -28,6 +29,14 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   const [toast, setToast] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
+  const [printStatus, setPrintStatus] = useState<PrinterStatus | null>(null);
+  useEffect(() => {
+    const check = () => api.printerStatus().then(setPrintStatus).catch(() => {});
+    check();
+    const t = window.setInterval(check, 15000);
+    return () => window.clearInterval(t);
+  }, []);
+  const printProblem = printWarning(printStatus);
   useEffect(() => setModalError(null), [modal]);
 
   const fail = (e: unknown) => setToast(e instanceof Error ? e.message : 'Something went wrong');
@@ -85,6 +94,8 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         <div className="who"><span className="avatar">{me.staff.name.slice(0, 1)}</span>{me.staff.name}<span className="role">{me.staff.role}</span></div>
         <button className="btn ghost" onClick={onSignOut}>Sign out</button>
       </header>
+
+      {printProblem && <div className="print-warning" role="alert">{printProblem}</div>}
 
       <aside className="orders">
         <div className="side-head">Open bills</div>

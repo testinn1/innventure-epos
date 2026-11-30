@@ -25,7 +25,13 @@ Security and fraud controls: [docs/SECURITY.md](docs/SECURITY.md)
   and red at 12 minutes, voids after sending struck through, running "cook now" and "coming
   up" totals, Done to clear a course. Products go to the kitchen or the bar by station.
   Screens refresh every 3 seconds and cannot sign anyone in or take orders or money.
-- 35 tests that try to cheat the system, run against a real Postgres
+- Printing through a site hub (`hub/`): kitchen tickets with the whole check and held
+  courses, course-away tickets and void tickets, sent to kitchen or bar printers by station.
+  ESC/POS for Epson and Epson-compatible printers (Aures, Bixolon, Sewoo, SNBC, Oxhoo,
+  Partner Tech, Sam4S); red ink for notes and voids on impact kitchen printers (Bixolon
+  SRP-275, Epson TM-U220). Retries over about 3 minutes, and tills show a warning when a
+  printer or the hub stops. See [hub/README.md](hub/README.md).
+- 42 tests that try to cheat the system, run against a real Postgres
 - The till app (`till/`): set-up code, PIN pad, open bills, product tabs by course, basket
   grouped by course, void with supervisor PIN, no-sale, cash with change, part payments,
   automatic sign-out after 90 seconds idle. Served by the API from the same address under a
@@ -78,7 +84,10 @@ Postgres is not on the local socket in `/tmp`.
 | POST | `/v1/orders/:id/close` | signed in |
 | POST | `/v1/drawer/no-sale` | supervisor, or team with approver PIN |
 | GET | `/v1/journal/verify` | manager |
+| GET | `/v1/printers/status` | signed in |
 | GET | `/v1/kitchen` | kitchen or bar screen |
 | POST | `/v1/kitchen/bump` | kitchen or bar screen |
+| GET | `/v1/hub/jobs?wait=20` | site hub |
+| POST | `/v1/hub/jobs/:id/result` | site hub |
 
 Tills send `x-device-token` on every call and `Authorization: Bearer <session>` once signed in.
