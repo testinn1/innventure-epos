@@ -3,29 +3,52 @@
 // print jobs from the EPOS server and sends them to the printers on the pub's network.
 // No dependencies beyond Node itself, so there is nothing extra to install or keep patched.
 //
-//   node hub.mjs enrol <CODE>      once, with a code from `npm run admin -- hub:create`
-//   node hub.mjs                   run (install as a service so it starts with the PC)
+//   node cli.mjs enrol <CODE>      once, with a code from `npm run admin -- hub:create`
+//   node cli.mjs                   run (on Windows the installer sets this up to start with the PC)
 //
-// Settings: EPOS_URL (default https://epos.innventure.co.uk), EPOS_HUB_DIR (default ~/.innventure-hub)
+// Settings, in order of preference: --dir <folder>, EPOS_HUB_DIR, or the default folder
+// (Windows: %ProgramData%\Innventure Hub; elsewhere ~/.innventure-hub). The server address
+// comes from EPOS_URL or from config.json in that folder.
 
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { isIPv4, Socket } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-const URL_BASE = (process.env.EPOS_URL ?? 'https://epos.innventure.co.uk').replace(/\/$/, '');
-const DIR = process.env.EPOS_HUB_DIR ?? join(homedir(), '.innventure-hub');
-const TOKEN_FILE = join(DIR, 'device-token');
 const PRINT_TIMEOUT_MS = 8000;
+const LOG_MAX_BYTES = 5 * 1024 * 1024;
 
-// The device secret must never travel unencrypted, except to a server on this machine.
-const u = new URL(URL_BASE);
-if (u.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(u.hostname)) {
-  console.error('EPOS_URL must use https');
-  process.exit(1);
+let DIR = '';
+let TOKEN_FILE = '';
+let URL_BASE = '';
+let LOG_FILE = null;
+
+export function configure(argv = process.argv.slice(2), env = process.env) {
+  const i = argv.indexOf('--dir');
+  DIR = (i >= 0 ? argv[i + 1] : undefined) ?? env.EPOS_HUB_DIR
+    ?? (process.platform === 'win32' ? join(env.ProgramData ?? 'C:\\ProgramData', 'Innventure Hub') : join(homedir(), '.innventure-hub'));
+  TOKEN_FILE = join(DIR, 'device-token');
+  const cfgFile = join(DIR, 'config.json');
+  const fileCfg = existsSync(cfgFile) ? JSON.parse(readFileSync(cfgFile, 'utf8')) : {};
+  URL_BASE = String(env.EPOS_URL ?? fileCfg.url ?? '').replace(/\/$/, '');
+  if (!URL_BASE) throw new Error(`No server address. Set EPOS_URL or put {"url": "..."} in ${cfgFile}`);
+  // The device secret must never travel unencrypted, except to a server on this machine.
+  const u = new URL(URL_BASE);
+  if (u.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(u.hostname)) throw new Error('The server address must use https');
+  LOG_FILE = argv.includes('--log') ? join(DIR, 'hub.log') : null;
+  return { dir: DIR, url: URL_BASE };
 }
 
-const log = (...a) => console.log(new Date().toISOString(), ...a);
+function log(...a) {
+  const line = [new Date().toISOString(), ...a].join(' ');
+  console.log(line);
+  if (!LOG_FILE) return;
+  try {
+    // Keep the log small: one 5 MB file plus one previous.
+    if (existsSync(LOG_FILE) && statSync(LOG_FILE).size > LOG_MAX_BYTES) renameSync(LOG_FILE, `${LOG_FILE}.1`);
+    appendFileSync(LOG_FILE, line + '\n');
+  } catch { /* logging must never stop printing */ }
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Only printers on the local network (or this PC), only on printer ports. Checked here as
@@ -59,17 +82,17 @@ export function sendToPrinter(host, port, bytes) {
   });
 }
 
-async function enrol(code) {
+export async function enrol(code) {
   mkdirSync(DIR, { recursive: true, mode: 0o700 });
   const r = await api('POST', '/v1/devices/enrol', { code });
   if (r.kind !== 'hub') { console.error('That code is not for a hub'); process.exit(1); }
   writeFileSync(TOKEN_FILE, r.deviceToken, { mode: 0o600 });
   chmodSync(TOKEN_FILE, 0o600);
-  log(`Enrolled as "${r.name}". Start the hub with: node hub.mjs`);
+  log(`Enrolled as "${r.name}".`);
 }
 
-async function run() {
-  if (!existsSync(TOKEN_FILE)) { console.error('Not enrolled. Run: node hub.mjs enrol <CODE>'); process.exit(1); }
+export async function run() {
+  if (!existsSync(TOKEN_FILE)) { console.error('Not enrolled. Run: node cli.mjs enrol <CODE>'); process.exit(1); }
   log(`Hub running, server ${URL_BASE}`);
   let backoff = 1000;
   for (;;) {
@@ -102,9 +125,3 @@ async function run() {
   }
 }
 
-const [cmd, arg] = process.argv.slice(2);
-if (import.meta.url === `file://${process.argv[1]}`) {
-  if (cmd === 'enrol' && arg) await enrol(arg.toUpperCase());
-  else if (!cmd) await run();
-  else { console.error('Usage: node hub.mjs [enrol <CODE>]'); process.exit(1); }
-}

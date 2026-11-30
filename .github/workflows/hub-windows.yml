@@ -1,0 +1,23 @@
+name: Hub for Windows
+# Builds the Windows hub package when a tag like hub-v0.1.0 is pushed, and attaches it to
+# a GitHub release. The build fails if node.exe is not validly signed by the OpenJS Foundation.
+on:
+  push:
+    tags: ['hub-v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pip install pefile asn1crypto cryptography
+      - run: OUT=dist hub/windows/build.sh
+      - run: gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 --title "Site hub for Windows ${GITHUB_REF_NAME#hub-v}" --notes-file hub/windows/README.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
