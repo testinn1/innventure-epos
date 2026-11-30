@@ -10,13 +10,14 @@ export function Sites({ sites, onSignedOut, onSaved }: PageProps & { onSaved: ()
       <div className="bo-head"><h1>Sites &amp; receipts</h1></div>
       <p className="bo-muted">What prints on each site's receipts, and its table service charge. A VAT receipt needs the business name, address and VAT number.</p>
       <table className="bo-table">
-        <thead><tr><th>Site</th><th>Logo</th><th>Business name</th><th>Address</th><th>VAT number</th><th className="num">Service charge</th><th /></tr></thead>
+        <thead><tr><th>Site</th><th>Logo</th><th>Business name</th><th>Address</th><th>VAT number</th><th className="num">Service charge</th><th className="num">Float</th><th /></tr></thead>
         <tbody>{sites.map((s) => (
           <tr key={s.code}>
             <td>{s.name}</td><td>{s.logo ? 'Yes' : <span className="bo-muted">None</span>}</td><td>{s.legal_name ?? <span className="bo-bad">Not set</span>}</td>
             <td>{s.address ?? <span className="bo-bad">Not set</span>}</td>
             <td className="mono">{s.vat_number ?? <span className="bo-bad">Not set</span>}</td>
             <td className="num">{s.service_charge_bp / 100}%</td>
+            <td className="num">£{((s.float_pence ?? 0) / 100).toFixed(2)}</td>
             <td><button className="bo-btn small" onClick={() => setEdit(s)}>Edit</button></td>
           </tr>
         ))}</tbody>
@@ -32,6 +33,7 @@ function EditSite({ site, sites, onClose, onSaved, onLogo, onSignedOut }: { site
   const [v, setV] = useState({
     legalName: site.legal_name ?? '', address: site.address ?? '', phone: site.phone ?? '',
     vatNumber: site.vat_number ?? '', receiptFooter: site.receipt_footer ?? '', service: String(site.service_charge_bp / 100),
+    float: ((site.float_pence ?? 0) / 100).toFixed(2),
   });
   const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement>) => setV({ ...v, [k]: e.target.value });
   const copyFrom = sites.find((s) => s.code !== site.code && s.legal_name && s.vat_number);
@@ -40,7 +42,9 @@ function EditSite({ site, sites, onClose, onSaved, onLogo, onSignedOut }: { site
       <form onSubmit={(e) => { e.preventDefault(); act.run(async () => {
         const service = Number(v.service);
         if (!Number.isFinite(service) || service < 0 || service > 25) throw new Error('Service charge must be between 0 and 25%');
-        await adminCall('POST', `/sites/${site.code}`, { legalName: v.legalName, address: v.address, phone: v.phone, vatNumber: v.vatNumber, receiptFooter: v.receiptFooter, serviceChargePercent: service });
+        const float = Math.round(Number(v.float) * 100);
+        if (!Number.isFinite(float) || float < 0 || float > 1_000_000) throw new Error('Float must be between £0 and £10,000');
+        await adminCall('POST', `/sites/${site.code}`, { legalName: v.legalName, address: v.address, phone: v.phone, vatNumber: v.vatNumber, receiptFooter: v.receiptFooter, serviceChargePercent: service, floatPence: float });
         onSaved();
       }); }}>
         {copyFrom && !v.legalName && <p><button type="button" className="bo-link" onClick={() => setV({ ...v, legalName: copyFrom.legal_name ?? '', vatNumber: copyFrom.vat_number ?? '' })}>Use the business name and VAT number from {copyFrom.name}</button></p>}
@@ -50,6 +54,7 @@ function EditSite({ site, sites, onClose, onSaved, onLogo, onSignedOut }: { site
         <label>VAT number<input value={v.vatNumber} maxLength={16} placeholder="GB123456789" onChange={set('vatNumber')} /></label>
         <label>Message at the bottom<input value={v.receiptFooter} maxLength={200} placeholder="Thank you for visiting" onChange={set('receiptFooter')} /></label>
         <label>Table service charge (%)<input inputMode="decimal" value={v.service} onChange={set('service')} /></label>
+        <label>Standard float (£), left in the drawer at each Z read and carried over<input inputMode="decimal" value={v.float} onChange={set('float')} /></label>
         {act.error && <div className="bo-error">{act.error}</div>}
         <div className="bo-actions"><button className="bo-btn primary" disabled={act.busy}>Save</button></div>
       </form>

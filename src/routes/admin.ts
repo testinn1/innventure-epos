@@ -135,7 +135,7 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
   // ------------------------------------------------------------ sites and products
 
   app.get('/v1/admin/sites', async (req) => asAdmin(req, async (c) => ({
-    sites: (await c.query(`select id, code, name, site_type, service_charge_bp, active, legal_name, address, phone, vat_number, receipt_footer,
+    sites: (await c.query(`select id, code, name, site_type, service_charge_bp, float_pence, active, legal_name, address, phone, vat_number, receipt_footer,
                                   encode(logo_bitmap, 'base64') as logo, logo_width, logo_height
                              from site order by name`)).rows,
   })));
@@ -148,10 +148,12 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
       legalName: opt(80), address: opt(200), phone: opt(30), receiptFooter: opt(200),
       vatNumber: z.string().trim().toUpperCase().transform((v) => v.replace(/\s/g, '')).pipe(z.string().regex(/^((GB)?\d{9}(\d{3})?)?$/, 'A VAT number is GB followed by 9 digits')).nullable().transform((v) => v || null),
       serviceChargePercent: z.number().min(0).max(25),
+      floatPence: z.number().int().min(0).max(1_000_000).optional(),
     }).strict().parse(req.body);
     return asAdmin(req, async (c) => {
       await c.query(`update site set legal_name = $2, address = $3, phone = $4, vat_number = $5, receipt_footer = $6, service_charge_bp = $7 where code = $1`,
         [code, b.legalName, b.address, b.phone, b.vatNumber, b.receiptFooter, Math.round(b.serviceChargePercent * 100)]);
+      if (b.floatPence !== undefined) await c.query(`update site set float_pence = $2 where code = $1`, [code, b.floatPence]);
       return { ok: true };
     });
   });

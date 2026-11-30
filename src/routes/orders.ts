@@ -404,7 +404,7 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
   app.get('/v1/reports/x', async (req) => withTx(pool, ctxOf(req), async (c) =>
     (await c.query('select x_read() as t')).rows[0].t));
 
-  async function printRead(c: pg.PoolClient, kind: 'X' | 'Z', totals: Record<string, unknown>, extra: { number?: number; cash?: { expected: number; counted: number; variance: number; reason: string | null } }, by: string) {
+  async function printRead(c: pg.PoolClient, kind: 'X' | 'Z', totals: Record<string, unknown>, extra: { number?: number; cash?: { expected: number; counted: number; variance: number; reason: string | null; floatLeft?: number; toBank?: number } }, by: string) {
     const printer = await receiptPrinter(c);
     const site = await siteDetails(c);
     const body = readTicket({ site: site.name, kind, by, at: new Date(), totals: totals as never, language: printer.language, columns: printer.columns, ...extra });
@@ -426,7 +426,7 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
       let printed = true;
       try {
         await c.query('savepoint print');
-        await printRead(c, 'Z', zr.totals, { number: zr.number, cash: { expected: zr.cash_expected, counted: zr.cash_counted, variance: zr.variance, reason: zr.variance_reason } }, req.staff!.name);
+        await printRead(c, 'Z', zr.totals, { number: zr.number, cash: { expected: zr.cash_expected, counted: zr.cash_counted, variance: zr.variance, reason: zr.variance_reason, floatLeft: zr.float_left, toBank: zr.to_bank } }, req.staff!.name);
       } catch {
         await c.query('rollback to savepoint print');
         printed = false; // no receipt printer: the Z read still stands

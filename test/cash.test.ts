@@ -43,6 +43,41 @@ describe('cash in and out of the drawer', () => {
     expect((await mgr.call('GET', '/v1/cash')).json().in_drawer_pence).toBe(0);
   });
 
+  it('carries the standard float over at the Z read, and banks the rest', async () => {
+    const mgr = await till(SITE, 'manager');
+    await owner.query(`update site set float_pence = 15000 where code = $1`, [SITE]);
+    try {
+      const pre = (await mgr.call('GET', '/v1/reports/x')).json();
+      const z1 = (await mgr.call('POST', '/v1/reports/z', { countedPence: pre.cash_pence, reason: 'tidy' })).json();
+      expect(z1.float_left).toBe(Math.min(15000, pre.cash_pence));
+      // Top it up to the standard float, then trade.
+      if (z1.float_left < 15000) await move(mgr, { kind: 'float', amountPence: 15000 - z1.float_left });
+      expect((await mgr.call('GET', '/v1/cash')).json().in_drawer_pence).toBe(15000);
+      const sales = await cashSale(mgr, 3);
+      const z2 = (await mgr.call('POST', '/v1/reports/z', { countedPence: 15000 + sales })).json();
+      expect(z2).toMatchObject({ variance: 0, float_left: 15000, to_bank: sales });
+      // The next period opens with the float already in, without anyone entering it.
+      const now = (await mgr.call('GET', '/v1/cash')).json();
+      expect(now.in_drawer_pence).toBe(15000);
+      expect(now.movements[0]).toMatchObject({ kind: 'float', amount_pence: 15000, reason: `Float carried over from Z ${z2.number}` });
+      // Short of cash: only what is there stays as the float.
+      const z3 = (await mgr.call('POST', '/v1/reports/z', { countedPence: 9000, reason: 'Short, investigating' })).json();
+      expect(z3).toMatchObject({ float_left: 9000, to_bank: 0, variance: -6000 });
+      expect((await mgr.call('GET', '/v1/cash')).json().in_drawer_pence).toBe(9000);
+    } finally {
+      await owner.query(`update site set float_pence = 0 where code = $1`, [SITE]);
+    }
+  });
+
+  it('only the Z read can carry a float over', async () => {
+    const mgr = await till(SITE, 'manager');
+    const { withTx } = await import('../src/db/pool.js');
+    const siteId = (await owner.query(`select id from site where code = $1`, [SITE])).rows[0].id;
+    const z = (await owner.query(`select id from z_report where site_id = $1 order by id desc limit 1`, [siteId])).rows[0].id;
+    await expect(withTx(pool, { siteId, staffId: mgr.person.id, deviceId: mgr.dev.id }, (c) => c.query(
+      `insert into cash_movement (kind, amount_pence, carried_from_z) values ('float', 100, $1)`, [z]))).rejects.toMatchObject({ code: '42501' });
+  });
+
   it('never lifts more than should be in the drawer, and paid outs need a reason', async () => {
     const mgr = await till(SITE, 'manager');
     const now = (await mgr.call('GET', '/v1/cash')).json().in_drawer_pence;

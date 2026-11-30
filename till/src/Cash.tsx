@@ -67,7 +67,7 @@ export function Cash({ me, onClose, onToast }: { me: Me; onClose: () => void; on
             <button key={k} className={`seg-btn ${k === kind ? 'on' : ''}`} onClick={() => { setKind(k); setError(null); }}>{LABEL[k]}</button>
           ))}
         </div>
-        <div className="pin-hint">{HINT[kind]}</div>
+        <div className="pin-hint">{HINT[kind]}{kind === 'float' && (pos?.standard_float_pence ?? 0) > 0 ? ` The standard ${money(pos!.standard_float_pence!)} float carries over at each Z read, so only top-ups go here.` : ''}</div>
 
         <div className="pay-cols">
           <div>

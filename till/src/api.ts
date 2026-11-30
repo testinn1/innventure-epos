@@ -17,7 +17,7 @@ export interface Line {
 export interface Payment { id: string; tender: 'cash' | 'card'; amount_pence: number; change_pence: number; gratuity_pence?: number; refunded_pence?: number; taken_at?: string }
 export interface Refund { id: string; payment_id: string; tender: 'cash' | 'card'; amount_pence: number; reason: string; status: 'pending' | 'done' | 'failed'; detail: string | null; created_at: string }
 export interface DiscountRule { id: number; name: string; kind: 'percent' | 'amount' | 'comp'; scope: 'line' | 'bill'; percent_bp: number | null; open: boolean; max_bp: number | null; max_pence: number | null; min_role: 'team' | 'supervisor' | 'manager'; needs_note: boolean }
-export interface CashPosition { in_drawer_pence: number; float_pence: number; cash_sales_pence: number; lifts_pence: number; paid_outs_pence: number; movements: { id: string; kind: 'float' | 'lift' | 'paid_out'; amount_pence: number; reason: string | null; at: string; by_name: string; approved_name: string | null }[] }
+export interface CashPosition { standard_float_pence?: number; in_drawer_pence: number; float_pence: number; cash_sales_pence: number; lifts_pence: number; paid_outs_pence: number; movements: { id: string; kind: 'float' | 'lift' | 'paid_out'; amount_pence: number; reason: string | null; at: string; by_name: string; approved_name: string | null }[] }
 export interface ClosedSummary { id: string; order_type: string; table_label: string | null; closed_at: string; due_pence: number; refunded_pence: number }
 export interface Order {
   id: string; order_type: 'table' | 'bar' | 'takeaway'; table_label: string | null; status: 'open' | 'closed';
@@ -63,7 +63,7 @@ export interface Totals {
   voids: { count: number; pence: number }; service_removed: number; no_sales: number; open_bills: number;
   by_category: { category: string; qty: number; pence: number }[];
 }
-export interface ZReport { id: string; number: number; totals: Totals; cash_expected: number; cash_counted: number; variance: number; variance_reason: string | null; printed: boolean }
+export interface ZReport { id: string; number: number; totals: Totals; cash_expected: number; cash_counted: number; variance: number; variance_reason: string | null; printed: boolean; float_left?: number; to_bank?: number }
 
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }

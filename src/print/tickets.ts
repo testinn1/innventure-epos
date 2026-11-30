@@ -159,7 +159,7 @@ interface Totals {
 }
 export interface ReadData {
   site: string; kind: 'X' | 'Z'; number?: number; by: string; at: Date; totals: Totals;
-  cash?: { expected: number; counted: number; variance: number; reason: string | null };
+  cash?: { expected: number; counted: number; variance: number; reason: string | null; floatLeft?: number; toBank?: number };
   language: Language; columns: number;
 }
 
@@ -197,9 +197,12 @@ export function readTicket(r: ReadData): Buffer {
   if (r.kind === 'X' && t.open_bills) d.pair('  Open bills now', String(t.open_bills));
   if (r.cash) {
     d.rule('=').bold(true).text('Cash').bold(false)
-      .pair('  Cash taken', gbp(r.cash.expected)).pair('  Cash counted', gbp(r.cash.counted))
+      .pair('  Cash expected', gbp(r.cash.expected)).pair('  Cash counted', gbp(r.cash.counted))
       .bold(true).pair('  Difference', gbp(r.cash.variance)).bold(false);
     if (r.cash.reason) d.hanging('  Reason: ', r.cash.reason);
+    if (r.cash.floatLeft !== undefined && r.cash.toBank !== undefined) {
+      d.rule().bold(true).pair('Leave in drawer (float)', gbp(r.cash.floatLeft)).pair('Bank', gbp(r.cash.toBank)).bold(false);
+    }
   }
   return d.rule('=').cut().build();
 }

@@ -67,11 +67,15 @@ export function Reports({ me, onClose }: { me: Me; onClose: () => void }) {
         {step === 'done' && z && (<>
           <Figures t={z.totals} />
           <div className="zcash">
-            <div className="row"><span>Cash taken</span><span>{money(z.cash_expected)}</span></div>
+            <div className="row"><span>Cash expected</span><span>{money(z.cash_expected)}</span></div>
             <div className="row"><span>Cash counted</span><span>{money(z.cash_counted)}</span></div>
             <div className={`row big ${z.variance === 0 ? '' : 'bad'}`}><span>Difference</span><span>{z.variance < 0 ? '-' : ''}{money(Math.abs(z.variance))}</span></div>
+            {(z.float_left ?? 0) > 0 && <>
+              <div className="row big"><span>Leave in drawer (float)</span><span>{money(z.float_left!)}</span></div>
+              <div className="row big"><span>Bank</span><span>{money(z.to_bank ?? 0)}</span></div>
+            </>}
           </div>
-          <div className="pin-hint">{z.printed ? 'The Z read has been sent to the receipt printer.' : 'No receipt printer is set up, so the Z read was not printed. It is saved in the back office.'} The next period starts now.</div>
+          <div className="pin-hint">{z.printed ? 'The Z read has been sent to the receipt printer.' : 'No receipt printer is set up, so the Z read was not printed. It is saved in the back office.'} The next period starts now{(z.float_left ?? 0) > 0 ? `, with the ${money(z.float_left!)} float already in` : ''}.</div>
           <button className="btn primary wide" onClick={onClose}>Done</button>
         </>)}
       </div>
