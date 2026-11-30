@@ -46,6 +46,25 @@ an append-only journal.
   Innventure controls), so even a full rebuild of the chain by a database administrator would
   be detectable.
 
+## Back office (Home Office)
+
+- Managers sign in at `/admin` with an email, a password (12+ characters, bcrypt) and a code
+  from an authenticator app (TOTP). The password and code are checked inside the database by
+  functions the API can call but whose secrets it cannot read; a used code cannot be reused.
+  Ten wrong tries lock the account for 15 minutes; every attempt is journaled.
+- Only the database can create a session. The browser holds the token in an HttpOnly,
+  SameSite=Strict cookie; the database stores only its hash. Sessions end after 30 idle
+  minutes or 12 hours. Back-office requests also need a custom header, so other websites
+  cannot make them.
+- Products, site prices, staff, roles, tills and printers can only be changed while the API
+  presents a live manager session. Without one the database refuses, even to the API's own
+  login, so a compromised API cannot change a price or add a member of staff.
+- Every change is journaled with the manager's name. Editors manage products, staff, tills
+  and printers; only admins add or switch off managers. New managers get a temporary
+  password, shown once, and must choose their own and set up an authenticator at first sign-in.
+- The first manager is created with a one-time set-up code from the server's environment,
+  and only while no managers exist.
+
 ## Access: who can do what
 
 - **Tills are enrolled devices.** An admin creates a device with a one-time, 15-minute

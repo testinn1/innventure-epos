@@ -97,10 +97,11 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
   app.get('/v1/menu', async (req) => {
     const { rows } = await pool.query(
       `select p.plu, coalesce(sp.name_override, p.name) as name,
-              coalesce(sp.price_pence, p.master_price_pence) as price_pence, p.default_course as course
+              coalesce(sp.price_pence, p.master_price_pence) as price_pence, p.default_course as course,
+              coalesce(p.category, 'Other') as category
          from site_product sp join product p on p.id = sp.product_id
         where sp.site_id = $1 and sp.available and p.active
-        order by p.plu`, [req.device!.siteId]);
+        order by p.category nulls last, p.name`, [req.device!.siteId]);
     return { items: rows };
   });
 

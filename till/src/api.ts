@@ -5,7 +5,7 @@ export interface Device { deviceId: string; siteId: number; name: string; device
 export interface Me { staff: { id: number; name: string; role: Role }; device: { name: string }; site: { code: string; name: string } }
 export type Role = 'team' | 'supervisor' | 'manager' | 'admin';
 export type Course = 'none' | 'drinks' | 'small' | 'large' | 'dessert';
-export interface MenuItem { plu: number; name: string; price_pence: number; course: Course }
+export interface MenuItem { plu: number; name: string; price_pence: number; course: Course; category: string }
 export interface Line {
   id: string; plu: number; name: string; qty: number; unit_price_pence: number; line_total_pence: number;
   course: Course; note: string | null; status: 'active' | 'voided'; void_reason: string | null;

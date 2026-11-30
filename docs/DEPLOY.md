@@ -38,6 +38,14 @@ every PIN and re-enrolling every device.
    before sending traffic, and keeps the old version running until then. A failed deploy
    never replaces a working one.
 
+## First back-office manager
+
+1. On your PC run `tools/new-setup-code.ps1`, paste the line into the `epos-api` Raw Editor and
+   press Update (it redeploys).
+2. Open `https://<server>/admin`, enter the same code, your name, work email and a password.
+3. Sign in; set up Google or Microsoft Authenticator with the key shown; enter its code.
+4. Delete the `ADMIN_SETUP_CODE` variable. Add other managers from the Managers page.
+
 ## Admin tasks in production
 
 Run them inside the service so the owner address never leaves Railway:

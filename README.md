@@ -32,7 +32,11 @@ Deploying on Railway: [docs/DEPLOY.md](docs/DEPLOY.md)
   Partner Tech, Sam4S); red ink for notes and voids on impact kitchen printers (Bixolon
   SRP-275, Epson TM-U220). Retries over about 3 minutes, and tills show a warning when a
   printer or the hub stops. See [hub/README.md](hub/README.md).
-- 42 tests that try to cheat the system, run against a real Postgres
+- Home Office back office at `/admin`: sign-in with password and authenticator app; products
+  and site prices with change history; import from a Tevalis product export with a preview
+  and a list of things to check; staff with PINs and roles per site; set-up codes for tills,
+  kitchen screens and print hubs; printers with test pages; managers; activity log
+- 54 tests that try to cheat the system, run against a real Postgres
 - The till app (`till/`): set-up code, PIN pad, open bills, product tabs by course, basket
   grouped by course, void with supervisor PIN, no-sale, cash with change, part payments,
   automatic sign-out after 90 seconds idle. Served by the API from the same address under a

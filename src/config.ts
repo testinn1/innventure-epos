@@ -12,6 +12,9 @@ const schema = z.object({
   PIN_PEPPER: secret,
   DEVICE_TOKEN_PEPPER: secret,
   ALLOWED_ORIGINS: z.string().default(''),
+  // One-time code that allows the very first back-office manager to be created. Remove it
+  // from the environment once set-up is done.
+  ADMIN_SETUP_CODE: z.string().min(24).optional(),
   SESSION_HOURS: z.coerce.number().min(1).max(16).default(12),
   // Multiplies every rate limit. Only tests raise it; production must leave it at 1.
   RATE_LIMIT_SCALE: z.coerce.number().int().min(1).max(1000).default(1),

@@ -1,0 +1,193 @@
+// Back office: signing in with a password and an authenticator code, and what a manager
+// can and cannot do. Also proves the database refuses back-office changes without a manager.
+import { createHmac } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { afterAll, describe, expect, it } from 'vitest';
+import { withTx } from '../src/db/pool.js';
+import { getApp, owner, pool, signIn, till } from './helpers.js';
+import { testEnv } from './env.js';
+
+afterAll(async () => {
+  await (await getApp()).close();
+  await pool.end();
+  await owner.end();
+});
+
+function base32Decode(s: string) {
+  const a = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = 0, n = 0; const out: number[] = [];
+  for (const ch of s) { bits = (bits << 5) | a.indexOf(ch); n += 5; if (n >= 8) { out.push((bits >> (n - 8)) & 255); n -= 8; } }
+  return Buffer.from(out);
+}
+function totp(secret: string, offsetSteps = 0) {
+  const step = Math.floor(Date.now() / 30000) + offsetSteps;
+  const msg = Buffer.alloc(8); msg.writeBigUInt64BE(BigInt(step));
+  const h = createHmac('sha1', base32Decode(secret)).update(msg).digest();
+  const o = h[19]! & 15;
+  return String(((h.readUInt32BE(o) & 0x7fffffff) % 1_000_000)).padStart(6, '0');
+}
+
+const H = { 'x-epos-admin': '1' };
+async function post(url: string, payload: object, cookie?: string) {
+  return (await getApp()).inject({ method: 'POST', url, payload, headers: { ...H, ...(cookie ? { cookie } : {}) } });
+}
+async function get(url: string, cookie?: string) {
+  return (await getApp()).inject({ method: 'GET', url, headers: cookie ? { cookie } : {} });
+}
+const cookieOf = (res: { headers: Record<string, unknown> }) => String(res.headers['set-cookie']).split(';')[0]!;
+
+const ADMIN = { email: 'james@innventure.co.uk', name: 'James', password: 'correct horse battery staple' };
+let secret = '';
+let adminCookie = '';
+
+async function login(email: string, password: string, sec: string, offset = 0) {
+  const r = await post('/v1/admin/login', { email, password, code: totp(sec, offset) });
+  return r;
+}
+
+describe('first manager and signing in', () => {
+  it('needs the set-up code, and works only once', async () => {
+    expect((await get('/v1/admin/state')).json()).toMatchObject({ setupNeeded: true, setupEnabled: true });
+    expect((await post('/v1/admin/setup', { ...ADMIN, code: 'wrong-code-wrong-code-wrong' })).statusCode).toBe(403);
+    expect((await post('/v1/admin/setup', { ...ADMIN, code: testEnv.ADMIN_SETUP_CODE })).statusCode).toBe(200);
+    expect((await post('/v1/admin/setup', { ...ADMIN, email: 'x@y.co', code: testEnv.ADMIN_SETUP_CODE })).statusCode).toBe(403);
+  });
+
+  it('makes a new manager set up an authenticator app, then needs its code every time', async () => {
+    const first = (await post('/v1/admin/login', { email: ADMIN.email, password: ADMIN.password })).json();
+    expect(first.status).toBe('enrol');
+    expect(first.otpauth).toContain('otpauth://totp/');
+    secret = first.secret;
+
+    const ok = await login(ADMIN.email, ADMIN.password, secret);
+    expect(ok.json().status).toBe('ok');
+    adminCookie = cookieOf(ok);
+    expect(String(ok.headers['set-cookie'])).toMatch(/HttpOnly; SameSite=Strict/);
+
+    // Without a code, it asks for one; the same code cannot be used twice.
+    expect((await post('/v1/admin/login', { email: ADMIN.email, password: ADMIN.password })).json().status).toBe('need_code');
+    expect((await login(ADMIN.email, ADMIN.password, secret)).statusCode).toBe(401);
+    expect((await get('/v1/admin/state', adminCookie)).json().me.email).toBe(ADMIN.email);
+  });
+
+  it('locks the account after 10 wrong tries', async () => {
+    await post('/v1/admin/managers', { email: 'temp@innventure.co.uk', name: 'Temp', role: 'editor', password: 'temporary-password-1' }, adminCookie);
+    for (let i = 0; i < 10; i++) await post('/v1/admin/login', { email: 'temp@innventure.co.uk', password: 'wrong password here' });
+    expect((await post('/v1/admin/login', { email: 'temp@innventure.co.uk', password: 'temporary-password-1' })).statusCode).toBe(423);
+  });
+
+  it('refuses requests from other websites and signs out idle sessions', async () => {
+    const app = await getApp();
+    const noHeader = await app.inject({ method: 'POST', url: '/v1/admin/products/1', payload: {}, headers: { cookie: adminCookie } });
+    expect(noHeader.statusCode).toBe(403);
+
+    const s = await login(ADMIN.email, ADMIN.password, secret, 1);
+    const c = cookieOf(s);
+    await owner.query(`update admin_session set idle_until = now() - interval '1 second' where token_hash = digest($1, 'sha256')`, [c.split('=')[1]]);
+    expect((await get('/v1/admin/sites', c)).statusCode).toBe(401);
+  });
+});
+
+describe('the database refuses back-office changes without a manager', () => {
+  it('even from the API’s own database login', async () => {
+    const ctx = { siteId: 3 };
+    await expect(withTx(pool, ctx, (c) => c.query(`update product set master_price_pence = 1 where plu = 237713`)))
+      .rejects.toMatchObject({ code: '42501' });
+    await expect(withTx(pool, ctx, (c) => c.query(`insert into staff (display_name, pin_lookup) values ('Sneaky', digest('x', 'sha256'))`)))
+      .rejects.toMatchObject({ code: '42501' });
+    // A made-up session token does not count.
+    const c = await pool.connect();
+    try {
+      await c.query('begin');
+      await c.query(`select set_config('app.admin_token', repeat('a', 64), true)`);
+      await expect(c.query(`update product set master_price_pence = 1 where plu = 237713`)).rejects.toMatchObject({ code: '42501' });
+    } finally {
+      await c.query('rollback'); c.release();
+    }
+    // And the API cannot read password hashes or authenticator secrets.
+    await expect(pool.query(`select password_hash from admin_user`)).rejects.toMatchObject({ code: '42501' });
+    await expect(pool.query(`select totp_key from admin_user`)).rejects.toMatchObject({ code: '42501' });
+    await expect(pool.query(`select * from admin_session`)).rejects.toMatchObject({ code: '42501' });
+  });
+});
+
+describe('what a manager can do', () => {
+  it('changes a site price, the till charges it, and the journal names the manager', async () => {
+    const r = await post('/v1/admin/products/237713/sites/RUSTY', { available: true, pricePence: 2050 }, adminCookie);
+    expect(r.statusCode).toBe(200);
+    const t = await till('RUSTY');
+    const menu = (await t.call('GET', '/v1/menu')).json().items;
+    expect(menu.find((i: { plu: number }) => i.plu === 237713).price_pence).toBe(2050);
+    const detail = (await get('/v1/admin/products/237713', adminCookie)).json();
+    expect(detail.history[0]).toMatchObject({ event: 'site_product.change', by: 'James' });
+    await post('/v1/admin/products/237713/sites/RUSTY', { available: true, pricePence: 1950 }, adminCookie);
+  });
+
+  it('adds staff with a PIN that works on the till, and switches them off', async () => {
+    const r = (await post('/v1/admin/staff', { name: 'New Starter', site: 'RUSTY', role: 'team' }, adminCookie)).json();
+    expect(r.pin).toMatch(/^\d{6}$/);
+    const t = await till('RUSTY');
+    const session = await signIn(t.dev, r.pin);
+    expect(session).toBeTruthy();
+    await post(`/v1/admin/staff/${r.staffId}`, { active: false }, adminCookie);
+    await expect(signIn(t.dev, r.pin)).rejects.toThrow();
+    const reset = (await post(`/v1/admin/staff/${r.staffId}`, { active: true, resetPin: true }, adminCookie)).json();
+    expect(reset.pin).not.toBe(r.pin);
+    await expect(signIn(t.dev, r.pin)).rejects.toThrow();
+    expect(await signIn(t.dev, reset.pin)).toBeTruthy();
+  });
+
+  it('issues a set-up code for a new till and can revoke it', async () => {
+    const d = (await post('/v1/admin/devices', { site: 'WELLY', name: 'Bar till 3', kind: 'till' }, adminCookie)).json();
+    expect(d.code).toMatch(/^[A-Z2-9]{8}$/);
+    const app = await getApp();
+    expect((await app.inject({ method: 'POST', url: '/v1/devices/enrol', payload: { code: d.code } })).statusCode).toBe(200);
+    expect((await post(`/v1/admin/devices/${d.deviceId}/revoke`, {}, adminCookie)).statusCode).toBe(200);
+  });
+
+  it('adds printers only on the pub network', async () => {
+    const bad = await post('/v1/admin/printers', { site: 'RUSTY', name: 'Kitchen', station: 'kitchen', host: '8.8.8.8', type: 'impact' }, adminCookie);
+    expect(bad.statusCode).toBe(409);
+    expect(bad.json().message).toContain("pub's own network");
+    const ok = await post('/v1/admin/printers', { site: 'RUSTY', name: 'Kitchen', station: 'kitchen', host: '192.168.1.50', type: 'impact', model: 'Bixolon SRP-275III' }, adminCookie);
+    expect(ok.statusCode).toBe(200);
+    expect((await post(`/v1/admin/printers/${ok.json().id}/test`, {}, adminCookie)).statusCode).toBe(200);
+  });
+
+  it('only admins add managers', async () => {
+    await post('/v1/admin/managers', { email: 'ellie@innventure.co.uk', name: 'Ellie', role: 'editor', password: 'first-password-ellie' }, adminCookie);
+    const first = (await post('/v1/admin/login', { email: 'ellie@innventure.co.uk', password: 'first-password-ellie' })).json();
+    const ok = await login('ellie@innventure.co.uk', 'first-password-ellie', first.secret);
+    expect(ok.json()).toMatchObject({ status: 'ok', mustChangePassword: true });
+    const ellie = cookieOf(ok);
+    expect((await post('/v1/admin/managers', { email: 'x@innventure.co.uk', name: 'X', role: 'admin', password: 'another-password-1' }, ellie)).statusCode).toBe(403);
+    expect((await post('/v1/admin/password', { current: 'first-password-ellie', next: 'ellies-own-password' }, ellie)).statusCode).toBe(200);
+  });
+});
+
+describe('Tevalis import', () => {
+  const csv = readFileSync(new URL('./fixtures/tevalis-sample.csv', import.meta.url), 'utf8');
+
+  it('previews without changing anything, then applies, and a second run changes nothing', async () => {
+    const preview = (await post('/v1/admin/import/tevalis', { csv, apply: false }, adminCookie)).json();
+    expect(preview.summary.products).toBeGreaterThan(5);
+    expect(preview.issues.some((i: { kind: string }) => i.kind === 'No PLU')).toBe(true);
+    expect(preview.issues.some((i: { kind: string }) => i.kind === 'Not imported')).toBe(true);
+    expect((await owner.query(`select 1 from product where plu = 228031`)).rowCount).toBe(0);
+
+    const first = (await post('/v1/admin/import/tevalis', { csv, apply: true }, adminCookie)).json();
+    expect(first.applied.productsCreated).toBeGreaterThan(0);
+    const gavi = (await get('/v1/admin/products/228032', adminCookie)).json();
+    expect(gavi.product).toMatchObject({ name: 'Gavi di Gavi 175ml', course: 'drinks', station: 'bar' });
+    expect(gavi.sites.find((s: { code: string }) => s.code === 'XKEYS')).toMatchObject({ available: true, price_pence: 1055 });
+
+    const again = (await post('/v1/admin/import/tevalis', { csv, apply: true }, adminCookie)).json();
+    expect(again.applied).toMatchObject({ productsCreated: 0, productsUpdated: 0, sitePricesChanged: 0, switchedOff: 0 });
+  });
+
+  it('needs a signed-in manager to apply', async () => {
+    const app = await getApp();
+    const r = await app.inject({ method: 'POST', url: '/v1/admin/import/tevalis', payload: { csv, apply: true }, headers: H });
+    expect(r.statusCode).toBe(401);
+  });
+});

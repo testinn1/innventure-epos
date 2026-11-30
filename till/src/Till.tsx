@@ -25,6 +25,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   const [orders, setOrders] = useState<OrderSummary[]>([]);
   const [order, setOrder] = useState<Order | null>(null);
   const [tab, setTab] = useState<MenuItem['course']>('drinks');
+  const [category, setCategory] = useState<string | null>(null);
   const [modal, setModal] = useState<Modal>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -83,6 +84,9 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   const remaining = order ? order.due_pence - order.paid_pence : 0;
   const unsent = order ? order.lines.filter((l) => l.status === 'active' && !l.sent_at).length : 0;
   const tabs = COURSES.filter((c) => menu.some((i) => i.course === c.id));
+  // Within a course tab, group by the product's category (Red Wine, Gin, Large Plates...).
+  const categories = [...new Set(menu.filter((i) => i.course === tab).map((i) => i.category))];
+  const activeCategory = category && categories.includes(category) ? category : categories[0] ?? null;
 
   return (
     <div className="till">
@@ -115,11 +119,18 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
       <main className="products">
         <nav className="tabs">
           {tabs.map((c) => (
-            <button key={c.id} className={`tab ${tab === c.id ? 'on' : ''}`} onClick={() => setTab(c.id)}>{c.label}</button>
+            <button key={c.id} className={`tab ${tab === c.id ? 'on' : ''}`} onClick={() => { setTab(c.id); setCategory(null); }}>{c.label}</button>
           ))}
         </nav>
+        {categories.length > 1 && (
+          <nav className="cats">
+            {categories.map((c) => (
+              <button key={c} className={`cat ${activeCategory === c ? 'on' : ''}`} onClick={() => setCategory(c)}>{c}</button>
+            ))}
+          </nav>
+        )}
         <div className="grid">
-          {menu.filter((i) => i.course === tab).map((i) => (
+          {menu.filter((i) => i.course === tab && (categories.length <= 1 || i.category === activeCategory)).map((i) => (
             <button key={i.plu} className="product" disabled={busy || order?.status === 'closed'} onClick={() => add(i)}>
               <span className="pname">{i.name}</span>
               <span className="pprice">{money(i.price_pence)}</span>

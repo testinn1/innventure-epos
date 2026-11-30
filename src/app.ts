@@ -12,6 +12,7 @@ import type { Config } from './config.js';
 import { toHttp } from './lib/errors.js';
 import { makeCardVerifier, type CardVerifier } from './payments.js';
 import { authRoutes } from './routes/auth.js';
+import { adminRoutes } from './routes/admin.js';
 import { hubRoutes } from './routes/hub.js';
 import { kitchenRoutes } from './routes/kitchen.js';
 import { orderRoutes } from './routes/orders.js';
@@ -84,5 +85,6 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { cards?: CardV
   await app.register(orderRoutes, { pool, auth, cards });
   await app.register(kitchenRoutes, { pool, auth });
   await app.register(hubRoutes, { pool, auth });
+  await app.register(adminRoutes, { cfg, pool });
   return app;
 }

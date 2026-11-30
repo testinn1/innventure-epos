@@ -13,10 +13,25 @@ const PG_TO_HTTP: Record<string, [number, string]> = {
   '22P02': [400, 'bad_request'],   // invalid_text_representation (e.g. bad uuid)
 };
 
+// Plain-English messages for the database's own rules, by constraint name.
+const CONSTRAINTS: Record<string, string> = {
+  printer_host_check: "A printer must be on the pub's own network, with an address like 192.168.1.50",
+  printer_port_check: 'The printer port must be between 9100 and 9109',
+  printer_site_id_name_key: 'That site already has a printer with that name',
+  product_plu_key: 'A product with that PLU already exists',
+  admin_user_email_key: 'There is already a manager with that email',
+  admin_user_email_check: 'That email address does not look right',
+};
+
 /** Turns any error into a safe response. Unknown errors never leak their detail. */
 export function toHttp(err: unknown): { status: number; body: { error: string; message: string } } {
   if (err instanceof HttpError) return { status: err.status, body: { error: err.code, message: err.message } };
   const e = err as { code?: string; message?: string; statusCode?: number; validation?: unknown };
+  const constraint = (err as { constraint?: string })?.constraint;
+  if (e && typeof e.code === 'string' && PG_TO_HTTP[e.code] && constraint) {
+    const [status, code] = PG_TO_HTTP[e.code]!;
+    return { status, body: { error: code, message: CONSTRAINTS[constraint] ?? 'That is not allowed' } };
+  }
   if (e && typeof e.code === 'string' && PG_TO_HTTP[e.code]) {
     const [status, code] = PG_TO_HTTP[e.code]!;
     // Row-level security and grant failures carry Postgres wording; replace it.

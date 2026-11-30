@@ -5,7 +5,13 @@ import { createDevice, createStaff } from '../src/admin.js';
 import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { createPool } from '../src/db/pool.js';
-import { OWNER_URL, testEnv } from './env.js';
+import { ADMIN_URL, FILE_DB, OWNER_URL, TEMPLATE_DB, testEnv } from './env.js';
+
+// This file's own copy of the test database.
+const adminClient = new pg.Client({ connectionString: ADMIN_URL });
+await adminClient.connect();
+await adminClient.query(`create database ${FILE_DB} template ${TEMPLATE_DB}`);
+await adminClient.end();
 
 export const cfg = loadConfig(testEnv as unknown as NodeJS.ProcessEnv);
 export const pool = createPool(cfg.DATABASE_URL);

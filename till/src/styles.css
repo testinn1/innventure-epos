@@ -149,3 +149,7 @@ button.row.service { width: 100%; background: transparent; border: 0; padding: 0
 
 .print-warning { grid-column: 1 / -1; background: #3A2320; border-bottom: 1px solid var(--danger); color: #FFD9D3; padding: 10px 16px; font-weight: 600; }
 .till:has(.print-warning) { grid-template-rows: 56px auto 1fr; }
+
+.cats { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px 0; }
+.cat { height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); font-size: 13px; font-weight: 600; color: var(--muted); }
+.cat.on { border-color: var(--accent); color: var(--text); background: var(--raised); }
