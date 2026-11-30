@@ -1,18 +1,22 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  api, canApprove, COURSES, money,
-  type Line, type Me, type MenuItem, type Order, type OrderSummary,
+  api, canApprove, COURSES, courseLabel, money, QUICK_NOTES,
+  type Course, type FoodCourse, type Line, type Me, type MenuItem, type Order, type OrderSummary,
 } from './api';
 import { PinPad } from './PinPad';
 
 type Modal =
   | { kind: 'new' }
   | { kind: 'void'; line: Line }
+  | { kind: 'line'; line: Line }
+  | { kind: 'service' }
+  | { kind: 'away' }
   | { kind: 'pay' }
   | { kind: 'nosale' }
   | { kind: 'done'; change: number; total: number }
   | null;
 
+const SERVICE_REASONS = ['Guest asked to remove it', 'Slow service', 'Complaint', 'Staff or family'];
 const VOID_REASONS = ['Rung in twice', 'Customer changed mind', 'Wrong item', 'Item not available', 'Complaint'];
 
 export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
@@ -62,12 +66,13 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
     let current = order;
     if (!current) current = await api.open('bar');
     setOrder(await api.addLine(current.id, item.plu, 1));
-    if (!order) refreshOrders();
+    refreshOrders();
   });
 
   const pick = (id: string) => run(async () => setOrder(await api.order(id)));
 
   const remaining = order ? order.due_pence - order.paid_pence : 0;
+  const unsent = order ? order.lines.filter((l) => l.status === 'active' && !l.sent_at).length : 0;
   const tabs = COURSES.filter((c) => menu.some((i) => i.course === c.id));
 
   return (
@@ -113,15 +118,35 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
       </main>
 
       <section className="basket">
-        {order ? <Basket order={order} onVoid={(line) => setModal({ kind: 'void', line })} /> :
+        {order ? <Basket order={order} onPark={() => setOrder(null)} onLine={(line) => setModal({ kind: 'line', line })} /> :
           <div className="empty">Pick a bill or tap a product to start a bar sale</div>}
         <div className="totals">
+          {order && order.order_type === 'table' && (
+            <>
+              <div className="row muted"><span>Items</span><span>{money(order.items_pence)}</span></div>
+              {order.service_charge_bp > 0 ? (
+                <button className="row service" onClick={() => setModal({ kind: 'service' })}>
+                  <span>Service {order.service_charge_bp / 100}% <span className="small muted">tap to remove</span></span><span>{money(order.service_pence)}</span>
+                </button>
+              ) : (
+                <div className="row muted small"><span>Service removed: {order.service_removed_reason}</span><span>£0.00</span></div>
+              )}
+            </>
+          )}
           <div className="row"><span>Total</span><span>{money(order?.due_pence ?? 0)}</span></div>
           {order && order.paid_pence > 0 && <div className="row muted"><span>Paid</span><span>{money(order.paid_pence)}</span></div>}
           <div className="row big"><span>To pay</span><span>{money(remaining)}</span></div>
         </div>
         <div className="actions">
-          <button className="btn wide" disabled={!order} onClick={() => setOrder(null)}>Park</button>
+          {order && unsent > 0 ? (
+            <button className="btn send wide" disabled={busy} onClick={() => run(async () => { setOrder(await api.send(order.id)); refreshOrders(); })}>
+              <span>Send</span><span className="sub">{unsent} new {unsent === 1 ? 'item' : 'items'}</span>
+            </button>
+          ) : (
+            <AwayButton next={order?.next_course ?? null} disabled={!order || busy}
+              onAway={() => run(async () => { setOrder(await api.away(order!.id)); })}
+              onPick={() => setModal({ kind: 'away' })} />
+          )}
           <button className="btn primary wide" disabled={!order || busy}
             onClick={() => (remaining === 0 ? run(async () => { const o = await api.close(order!.id); setOrder(null); refreshOrders(); setModal({ kind: 'done', change: 0, total: o.due_pence }); }) : setModal({ kind: 'pay' }))}>
             {remaining === 0 && order ? (order.due_pence === 0 ? 'Close empty bill' : 'Close bill') : `Pay ${money(remaining)}`}
@@ -138,6 +163,35 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         setModal(null);
         refreshOrders();
       })} />}
+
+      {modal?.kind === 'line' && order && <LineSheet line={modal.line} error={modalError} onCancel={() => setModal(null)}
+        onVoid={() => setModal({ kind: 'void', line: modal.line })}
+        onChange={(change) => runInModal(async () => {
+          const o = await api.editLine(order.id, modal.line.id, change);
+          setOrder(o);
+          const updated = o.lines.find((l) => l.id === modal.line.id);
+          setModal(updated && change.note === undefined ? { kind: 'line', line: updated } : null);
+        })} />}
+
+      {modal?.kind === 'service' && order && <ReasonThenApproval me={me} error={modalError} title={`Remove ${order.service_charge_bp / 100}% service charge`}
+        reasons={SERVICE_REASONS} onCancel={() => setModal(null)}
+        onConfirm={(reason, pin) => runInModal(async () => { setOrder(await api.removeService(order.id, reason, pin)); setModal(null); refreshOrders(); })} />}
+
+      {modal?.kind === 'away' && order && (
+        <div className="overlay" onClick={() => setModal(null)}>
+          <div className="dialog" onClick={(e) => e.stopPropagation()}>
+            <div className="pin-title">Call which course?</div>
+            {modalError && <div className="pin-error" role="alert">{modalError}</div>}
+            {(['small', 'large', 'dessert'] as FoodCourse[]).map((c) => {
+              const held = order.lines.filter((l) => l.status === 'active' && l.course === c && l.sent_at && !l.away_at).length;
+              return <button key={c} className="btn wide" disabled={held === 0}
+                onClick={() => runInModal(async () => { setOrder(await api.away(order.id, c)); setModal(null); })}>
+                {courseLabel(c)} {held > 0 ? `(${held} held)` : '(nothing held)'}</button>;
+            })}
+            <button className="btn wide" onClick={() => setModal(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
 
       {modal?.kind === 'void' && order && <VoidLine me={me} line={modal.line} error={modalError} onCancel={() => setModal(null)}
         onVoid={(reason, pin) => runInModal(async () => { setOrder(await api.voidLine(order.id, modal.line.id, reason, pin)); setModal(null); refreshOrders(); })} />}
@@ -174,30 +228,104 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   );
 }
 
-function Basket({ order, onVoid }: { order: Order; onVoid: (l: Line) => void }) {
+function Basket({ order, onLine, onPark }: { order: Order; onLine: (l: Line) => void; onPark: () => void }) {
   const groups = useMemo(() => COURSES.map((c) => ({ ...c, lines: order.lines.filter((l) => l.course === c.id) }))
     .filter((g) => g.lines.length > 0), [order]);
+  const state = (lines: Line[]) => {
+    const live = lines.filter((l) => l.status === 'active');
+    if (live.length === 0) return '';
+    if (live.every((l) => l.away_at)) return 'away';
+    if (live.some((l) => l.sent_at && !l.away_at)) return 'held';
+    return '';
+  };
   return (
     <div className="lines">
       <div className="basket-head">
         <span>{order.table_label ? `Table ${order.table_label}` : order.order_type === 'bar' ? 'Bar sale' : 'Takeaway'}</span>
-        <span className="muted small">{order.lines.filter((l) => l.status === 'active').length} items</span>
+        <button className="btn ghost small-btn" onClick={onPark}>Park</button>
       </div>
       {groups.map((g) => (
         <div key={g.id}>
-          <div className="course">{g.label}</div>
+          <div className="course"><span>{g.label}</span>{state(g.lines) && <span className={`course-state ${state(g.lines)}`}>{state(g.lines) === 'away' ? 'Away' : 'Held'}</span>}</div>
           {g.lines.map((l) => (
-            <div key={l.id} className={`line ${l.status === 'voided' ? 'voided' : ''}`}>
+            <button key={l.id} className={`line ${l.status === 'voided' ? 'voided' : ''}`} disabled={l.status !== 'active' || order.status !== 'open'}
+              onClick={() => onLine(l)}>
               <span className="qty">{l.qty}</span>
               <span className="lname">{l.name}{l.note && <span className="note">{l.note}</span>}
                 {l.status === 'voided' && <span className="note">Void: {l.void_reason}</span>}</span>
               <span className="lprice">{money(l.line_total_pence)}</span>
-              {l.status === 'active' && order.status === 'open' &&
-                <button className="x" aria-label={`Void ${l.name}`} onClick={() => onVoid(l)}>✕</button>}
-            </div>
+              <span className={`dotstate ${l.status !== 'active' ? '' : l.sent_at ? 'sent' : 'new'}`} title={l.sent_at ? 'Sent' : 'Not sent yet'} />
+            </button>
           ))}
         </div>
       ))}
+    </div>
+  );
+}
+
+// Tap to call the next held course; press and hold to choose a different one.
+function AwayButton({ next, disabled, onAway, onPick }: { next: FoodCourse | null; disabled: boolean; onAway: () => void; onPick: () => void }) {
+  const timer = useRef<number | undefined>(undefined);
+  const held = useRef(false);
+  const start = () => { held.current = false; timer.current = window.setTimeout(() => { held.current = true; onPick(); }, 550); };
+  const end = () => window.clearTimeout(timer.current);
+  return (
+    <button className="btn send wide" disabled={disabled || !next}
+      onPointerDown={start} onPointerUp={end} onPointerLeave={end}
+      onClick={() => { if (!held.current) onAway(); }}
+      onContextMenu={(e) => { e.preventDefault(); }}>
+      <span>{next ? `Away: ${courseLabel(next)}` : 'Nothing held'}</span>
+      <span className="sub">{next ? 'Next held course · hold for others' : 'All courses called'}</span>
+    </button>
+  );
+}
+
+function LineSheet({ line, error, onChange, onVoid, onCancel }: {
+  line: Line; error: string | null; onChange: (c: { course?: Course; note?: string }) => void; onVoid: () => void; onCancel: () => void;
+}) {
+  const [note, setNote] = useState(line.note ?? '');
+  const kind = line.course === 'drinks' ? 'drink' : 'food';
+  const toggle = (n: string) => setNote((cur) => {
+    const parts = cur ? cur.split(', ') : [];
+    const next = parts.includes(n) ? parts.filter((p) => p !== n) : [...parts, n];
+    return next.join(', ').slice(0, 140);
+  });
+  return (
+    <div className="overlay" onClick={onCancel}>
+      <div className="dialog line-sheet" onClick={(e) => e.stopPropagation()}>
+        <div className="pin-title">{line.qty} × {line.name}</div>
+        <div className="muted small">{money(line.line_total_pence)} · {line.away_at ? 'Course called' : line.sent_at ? 'Sent, course held' : 'Not sent yet'}</div>
+        {error && <div className="pin-error" role="alert">{error}</div>}
+
+        <div className="side-head">Note for the {kind === 'drink' ? 'bar' : 'kitchen'}</div>
+        {line.sent_at ? <div className="muted small">{line.note ? `“${line.note}”. ` : ''}Notes are locked once the item has been sent.</div> : (
+          <>
+            <div className="chips">
+              {QUICK_NOTES[kind].map((n) => (
+                <button key={n} className={`chip ${note.split(', ').includes(n) ? 'on' : ''}`} onClick={() => toggle(n)}>{n}</button>
+              ))}
+            </div>
+            <input className="code small-input" value={note} maxLength={140} placeholder="Or type a note"
+              onChange={(e) => setNote(e.target.value)} />
+            <button className="btn primary wide" disabled={note === (line.note ?? '')} onClick={() => onChange({ note })}>Save note</button>
+          </>
+        )}
+
+        <div className="side-head">Course</div>
+        {line.away_at ? <div className="muted small">This course has been called, so it can't move.</div> : (
+          <div className="chips">
+            {COURSES.map((c) => (
+              <button key={c.id} className={`chip ${line.course === c.id ? 'on' : ''}`} disabled={line.course === c.id}
+                onClick={() => onChange({ course: c.id })}>{c.label}</button>
+            ))}
+          </div>
+        )}
+
+        <div className="row-btns">
+          <button className="btn wide danger" onClick={onVoid}>Void item</button>
+          <button className="btn wide" onClick={onCancel}>Done</button>
+        </div>
+      </div>
     </div>
   );
 }

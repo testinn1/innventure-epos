@@ -34,6 +34,22 @@ const TakePayment = z.object({
   providerRef: z.string().max(100).optional(),
 }).strict();
 
+const EditLine = z.object({
+  course: z.enum(['none', 'drinks', 'small', 'large', 'dessert']).optional(),
+  note: z.string().trim().max(140).optional(),
+}).strict().refine((b) => b.course !== undefined || b.note !== undefined, 'nothing to change');
+
+const Away = z.object({ course: z.enum(['small', 'large', 'dessert']).optional() }).strict();
+const RemoveService = z.object({ reason: Reason, approverPin: Pin.optional() }).strict();
+
+// Drinks and uncoursed items go as soon as they are sent; food courses wait to be called.
+const FOOD_COURSES = ['small', 'large', 'dessert'] as const;
+const NEXT_HELD_SQL = `
+  select course from order_line
+   where order_id = $1 and status = 'active' and sent_at is not null and away_at is null
+     and course in ('small', 'large', 'dessert')
+   order by array_position(array['small','large','dessert'], course) limit 1`;
+
 const NoSale = z.object({ reason: Reason, approverPin: Pin.optional() }).strict();
 
 function ctxOf(req: FastifyRequest): ActorContext {
@@ -59,19 +75,22 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
 
   async function loadOrder(c: pg.PoolClient, id: string) {
     const o = await c.query(
-      `select id, order_type, table_label, status, opened_by, opened_at, closed_at,
+      `select id, order_type, table_label, status, opened_by, opened_at, closed_at, service_charge_bp,
+              service_removed_reason, order_lines_total(id) as items_pence, order_service(id) as service_pence,
               order_due(id) as due_pence, order_paid(id) as paid_pence
          from guest_order where id = $1`, [id]);
     if (!o.rows[0]) throw new HttpError(404, 'not_found', 'Order not found');
     const lines = await c.query(
       `select id, plu, name, qty, unit_price_pence, line_total_pence, vat_rate_bp, course, note, status,
+              service_charge_exempt, sent_at, away_at,
               added_by, added_at, voided_by, void_approved_by, void_reason
          from order_line where order_id = $1 order by added_at, id`, [id]);
     const payments = await c.query(
       `select id, tender, amount_pence, tendered_pence, tendered_pence - amount_pence as change_pence,
               provider_ref, taken_by, taken_at
          from payment where order_id = $1 order by taken_at, id`, [id]);
-    return { ...o.rows[0], lines: lines.rows, payments: payments.rows };
+    const next = await c.query<{ course: string }>(NEXT_HELD_SQL, [id]);
+    return { ...o.rows[0], next_course: next.rows[0]?.course ?? null, lines: lines.rows, payments: payments.rows };
   }
 
   app.get('/v1/menu', async (req) => {
@@ -153,6 +172,74 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
           where id = $2 and order_id = $1 returning id`,
         [id, lineId, approver, body.reason]);
       if (!upd.rows[0]) throw new HttpError(404, 'not_found', 'Line not found');
+      return loadOrder(c, id);
+    });
+  });
+
+  app.post('/v1/orders/:id/lines/:lineId', async (req) => {
+    const { id, lineId } = z.object({ id: Uuid, lineId: Uuid }).parse(req.params);
+    const body = EditLine.parse(req.body);
+    return withTx(pool, ctxOf(req), async (c) => {
+      const upd = await c.query(
+        `update order_line set course = coalesce($3, course),
+                note = case when $4::text is null then note else nullif($4, '') end
+          where id = $2 and order_id = $1 and status = 'active' returning id`,
+        [id, lineId, body.course ?? null, body.note ?? null]);
+      if (!upd.rows[0]) throw new HttpError(404, 'not_found', 'Line not found');
+      return loadOrder(c, id);
+    });
+  });
+
+  // Sends everything not yet sent. Drinks go straight away; the first food course is called
+  // straight away if none has been yet, and later courses are held until called.
+  app.post('/v1/orders/:id/send', async (req) => {
+    const id = Uuid.parse((req.params as { id: string }).id);
+    return withTx(pool, ctxOf(req), async (c) => {
+      const sent = await c.query(
+        `update order_line set sent_at = now() where order_id = $1 and status = 'active' and sent_at is null returning id`, [id]);
+      if (sent.rowCount === 0) throw new HttpError(409, 'nothing_to_send', 'Nothing new to send');
+      await c.query(
+        `update order_line set away_at = now() where order_id = $1 and status = 'active' and sent_at is not null
+            and away_at is null and course in ('drinks', 'none')`, [id]);
+      const anyFoodCalled = await c.query(
+        `select 1 from order_line where order_id = $1 and away_at is not null and course in ('small','large','dessert') limit 1`, [id]);
+      if (!anyFoodCalled.rows[0]) {
+        const next = await c.query<{ course: string }>(NEXT_HELD_SQL, [id]);
+        if (next.rows[0]) {
+          await c.query(`update order_line set away_at = now() where order_id = $1 and status = 'active'
+                           and sent_at is not null and away_at is null and course = $2`, [id, next.rows[0].course]);
+        }
+      }
+      return loadOrder(c, id);
+    });
+  });
+
+  // Calls a held course: the next one by default, or the one named.
+  app.post('/v1/orders/:id/away', async (req) => {
+    const id = Uuid.parse((req.params as { id: string }).id);
+    const body = Away.parse(req.body ?? {});
+    return withTx(pool, ctxOf(req), async (c) => {
+      const course = body.course ?? (await c.query<{ course: string }>(NEXT_HELD_SQL, [id])).rows[0]?.course;
+      if (!course || !(FOOD_COURSES as readonly string[]).includes(course)) {
+        throw new HttpError(409, 'nothing_held', 'No course is waiting to be called');
+      }
+      const upd = await c.query(
+        `update order_line set away_at = now() where order_id = $1 and status = 'active'
+            and sent_at is not null and away_at is null and course = $2 returning id`, [id, course]);
+      if (upd.rowCount === 0) throw new HttpError(409, 'nothing_held', 'That course is not waiting to be called');
+      return loadOrder(c, id);
+    });
+  });
+
+  app.post('/v1/orders/:id/service-charge/remove', async (req) => {
+    const id = Uuid.parse((req.params as { id: string }).id);
+    const body = RemoveService.parse(req.body);
+    return withTx(pool, ctxOf(req), async (c) => {
+      const approver = await approverFor(c, req, body.approverPin);
+      const upd = await c.query(
+        `update guest_order set service_charge_bp = 0, service_removed_approved_by = $2, service_removed_reason = $3
+          where id = $1 and service_charge_bp <> 0 returning id`, [id, approver, body.reason]);
+      if (!upd.rows[0]) throw new HttpError(409, 'no_service', 'There is no service charge on this bill');
       return loadOrder(c, id);
     });
   });

@@ -19,6 +19,9 @@ wherever possible, so it still holds if the API itself is compromised. Every one
 | Claim a card payment that never happened | Card payments are accepted only after the card provider confirms them (Dojo adapter). Production refuses card payments until that adapter is live. | `src/payments.ts` |
 | Use one real card payment to settle two bills | A provider reference can be used once, ever. | `payment_provider_ref_once` index |
 | Change a closed bill | Closed orders, their lines and payments are frozen. | triggers |
+| Quietly drop the service charge | Service charge is set from the site when a table bill opens. It can only be removed, never edited or raised, and removal needs a reason and supervisor approval, journaled with both names. | `guest_order_before_update` |
+| Void or remove service after the guest paid, and pocket the difference | Money taken can never be more than the bill; any change that would cause it is refused. | `order_paid_not_above_due` |
+| Change what the kitchen was told | Send and call-away times are set by the database and only move forward. Notes lock once sent; a course cannot move once called. | `order_line_before_update` |
 | Ring things in under someone else's name | Who did it is taken from the signed-in session, not from what the till sends. | `app_staff()`, `app_device()` |
 | Quietly change a price in the back office | Every product and site price change is journaled with old and new price. | `journal_price` trigger |
 | Cover tracks by editing history | See the journal, below. | |

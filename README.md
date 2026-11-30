@@ -15,7 +15,12 @@ Security and fraud controls: [docs/SECURITY.md](docs/SECURITY.md)
   cash and card payments, close only when fully paid, no-sale with approval
 - Hash-chained, append-only journal of every sale step, with a verify check
 - One open bill per table, enforced by the database
-- 23 tests that try to cheat the system, run against a real Postgres
+- Courses: send the whole check, drinks and the first food course go straight away, later
+  courses are held until called with the Away button (tap for the next course, hold to pick)
+- Item notes from quick picks or typed, locked once sent; items move course until called
+- 10% service charge on table bills (exempt items excluded); removal needs a reason and a
+  supervisor, and is journaled; money taken can never exceed the bill
+- 29 tests that try to cheat the system, run against a real Postgres
 - The till app (`till/`): set-up code, PIN pad, open bills, product tabs by course, basket
   grouped by course, void with supervisor PIN, no-sale, cash with change, part payments,
   automatic sign-out after 90 seconds idle. Served by the API from the same address under a
@@ -60,6 +65,10 @@ Postgres is not on the local socket in `/tmp`.
 | GET | `/v1/orders/:id` | signed in, same site |
 | POST | `/v1/orders/:id/lines` | signed in |
 | POST | `/v1/orders/:id/lines/:lineId/void` | supervisor, or team with approver PIN |
+| POST | `/v1/orders/:id/lines/:lineId` | signed in (course or note) |
+| POST | `/v1/orders/:id/send` | signed in |
+| POST | `/v1/orders/:id/away` | signed in |
+| POST | `/v1/orders/:id/service-charge/remove` | supervisor, or team with approver PIN |
 | POST | `/v1/orders/:id/payments` | signed in |
 | POST | `/v1/orders/:id/close` | signed in |
 | POST | `/v1/drawer/no-sale` | supervisor, or team with approver PIN |

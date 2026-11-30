@@ -28,7 +28,7 @@ describe('prices come from the back office, never the till', () => {
     const rusty = await till('RUSTY');
     const order = await openWith(rusty, [[FISH, 2]]);
     expect(order.lines[0].unit_price_pence).toBe(1950);
-    expect(order.due_pence).toBe(3900);
+    expect(order.items_pence).toBe(3900);
 
     const cheat = await rusty.call('POST', `/v1/orders/${order.id}/lines`, {
       idempotencyKey: key(), plu: FISH, qty: 1, unitPricePence: 1,
@@ -91,7 +91,7 @@ describe('voids need a second person', () => {
     const res = await rusty.call('POST', `/v1/orders/${order.id}/lines/${order.lines[0].id}/void`,
       { reason: 'Rung in twice', approverPin: manager.pin });
     expect(res.statusCode).toBe(200);
-    expect(res.json().due_pence).toBe(1950);
+    expect(res.json().items_pence).toBe(1950);
     const j = await owner.query(`select actor_staff_id, approver_staff_id, data from journal
       where event = 'line.void' and data->>'line' = $1`, [order.lines[0].id]);
     expect(Number(j.rows[0].actor_staff_id)).toBe(rusty.person.id);
@@ -119,14 +119,15 @@ describe('voids need a second person', () => {
 describe('money in matches money due', () => {
   it('will not close an unpaid bill, refuses overpayment and gives change on cash', async () => {
     const rusty = await till('RUSTY');
-    const order = await openWith(rusty, [[FISH, 1], [PEAS, 1]]); // 1950 + 150
+    const order = await openWith(rusty, [[FISH, 1], [PEAS, 1]]); // 1950 + 150 + 10% service = 2310
+    expect(order.due_pence).toBe(2310);
     expect((await rusty.call('POST', `/v1/orders/${order.id}/close`)).statusCode).toBe(409);
     const over = await rusty.call('POST', `/v1/orders/${order.id}/payments`,
-      { idempotencyKey: key(), tender: 'cash', amountPence: 2200 });
+      { idempotencyKey: key(), tender: 'cash', amountPence: 2311 });
     expect(over.statusCode).toBe(409);
     const cash = await rusty.call('POST', `/v1/orders/${order.id}/payments`,
-      { idempotencyKey: key(), tender: 'cash', amountPence: 2100, tenderedPence: 2500 });
-    expect(cash.json().payments[0].change_pence).toBe(400);
+      { idempotencyKey: key(), tender: 'cash', amountPence: 2310, tenderedPence: 2500 });
+    expect(cash.json().payments[0].change_pence).toBe(190);
     const closed = await rusty.call('POST', `/v1/orders/${order.id}/close`);
     expect(closed.json().status).toBe('closed');
     // Nothing can be added to or taken off a closed bill.

@@ -9,12 +9,16 @@ export interface MenuItem { plu: number; name: string; price_pence: number; cour
 export interface Line {
   id: string; plu: number; name: string; qty: number; unit_price_pence: number; line_total_pence: number;
   course: Course; note: string | null; status: 'active' | 'voided'; void_reason: string | null;
+  sent_at: string | null; away_at: string | null; service_charge_exempt: boolean;
 }
 export interface Payment { id: string; tender: 'cash' | 'card'; amount_pence: number; change_pence: number }
 export interface Order {
   id: string; order_type: 'table' | 'bar' | 'takeaway'; table_label: string | null; status: 'open' | 'closed';
   due_pence: number; paid_pence: number; lines: Line[]; payments: Payment[];
+  items_pence: number; service_pence: number; service_charge_bp: number; service_removed_reason: string | null;
+  next_course: FoodCourse | null;
 }
+export type FoodCourse = 'small' | 'large' | 'dessert';
 export interface OrderSummary { id: string; order_type: Order['order_type']; table_label: string | null; due_pence: number; paid_pence: number }
 
 export class ApiError extends Error {
@@ -90,6 +94,12 @@ export const api = {
     const idempotencyKey = crypto.randomUUID();
     return retrying(() => call<Order>('POST', `/v1/orders/${orderId}/payments`, { idempotencyKey, ...p }));
   },
+  editLine: (orderId: string, lineId: string, change: { course?: Course; note?: string }) =>
+    call<Order>('POST', `/v1/orders/${orderId}/lines/${lineId}`, change),
+  send: (orderId: string) => call<Order>('POST', `/v1/orders/${orderId}/send`),
+  away: (orderId: string, course?: FoodCourse) => call<Order>('POST', `/v1/orders/${orderId}/away`, course ? { course } : {}),
+  removeService: (orderId: string, reason: string, approverPin?: string) =>
+    call<Order>('POST', `/v1/orders/${orderId}/service-charge/remove`, { reason, ...(approverPin ? { approverPin } : {}) }),
   close: (orderId: string) => call<Order>('POST', `/v1/orders/${orderId}/close`),
   noSale: (reason: string, approverPin?: string) =>
     call<{ open: boolean }>('POST', '/v1/drawer/no-sale', { reason, ...(approverPin ? { approverPin } : {}) }),
@@ -103,4 +113,9 @@ export const COURSES: { id: Course; label: string }[] = [
   { id: 'dessert', label: 'Desserts' },
   { id: 'none', label: 'Other' },
 ];
+export const courseLabel = (c: Course) => COURSES.find((x) => x.id === c)?.label ?? c;
+export const QUICK_NOTES: Record<'drink' | 'food', string[]> = {
+  drink: ['No ice', 'No lemon', 'Slimline', 'Lime', 'Straw', 'In a jug'],
+  food: ['Sauce on the side', 'No onions', 'No sauce', 'Medium rare', 'Medium', 'Well done', 'Extra hot', 'Child portion'],
+};
 export const canApprove = (r: Role) => r !== 'team';
