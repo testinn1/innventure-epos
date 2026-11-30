@@ -8,6 +8,7 @@ import { PinPad } from './PinPad';
 import { Reports } from './Reports';
 import { CardWait } from './CardWait';
 import { RecentBills } from './RecentBills';
+import { Cash } from './Cash';
 import { Discount, RemoveDiscount } from './Discount';
 import type { CardAttempt, Order as OrderT } from './api';
 
@@ -22,6 +23,7 @@ type Modal =
   | { kind: 'nosale' }
   | { kind: 'recent' }
   | { kind: 'discount' }
+  | { kind: 'cash' }
   | { kind: 'undiscount'; id: string }
   | { kind: 'done'; change: number; total: number; orderId: string }
   | { kind: 'reports' }
@@ -143,6 +145,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         <div className="spacer" />
         {canApprove(me.staff.role) && <button className="btn ghost" onClick={() => setModal({ kind: 'reports' })}>Reports</button>}
         <button className="btn ghost" onClick={() => setModal({ kind: 'recent' })}>Recent bills</button>
+        <button className="btn ghost" onClick={() => setModal({ kind: 'cash' })}>Cash</button>
         <button className="btn ghost" onClick={() => setModal({ kind: 'nosale' })}>No sale</button>
         <div className="who"><span className="avatar">{me.staff.name.slice(0, 1)}</span>{me.staff.name}<span className="role">{me.staff.role}</span></div>
         <button className="btn ghost" onClick={onSignOut}>Sign out</button>
@@ -322,6 +325,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
           onDone={(o) => { setOrder(o); setModal(null); refreshOrders(); }} /> : null;
       })()}
 
+      {modal?.kind === 'cash' && <Cash me={me} onClose={() => setModal(null)} onToast={setToastOk} />}
       {modal?.kind === 'recent' && <RecentBills me={me} onClose={() => setModal(null)} onToast={setToast} />}
 
       {modal?.kind === 'card' && order && <CardWait me={me} attempt={modal.attempt}

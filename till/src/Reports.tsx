@@ -96,6 +96,7 @@ function Figures({ t }: { t: Totals }) {
       <div className="fig"><span>Discounts</span><b>{money(t.discounts_pence ?? 0)}</b></div>
       <div className="fig"><span>Refunds</span><b>{money(t.refunds_pence ?? 0)}</b></div>
       <div className="fig"><span>Card tips</span><b>{money(t.gratuity_pence ?? 0)}</b></div>
+      <div className="fig"><span>Float · lifts · paid out</span><b>{money(t.float_pence ?? 0)} · {money(t.lifts_pence ?? 0)} · {money(t.paid_outs_pence ?? 0)}</b></div>
       <div className="fig"><span>Cash expected</span><b>{money(t.cash_pence)}</b></div>
     </div>
   );

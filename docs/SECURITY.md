@@ -25,6 +25,7 @@ wherever possible, so it still holds if the API itself is compromised. Every one
 | Lose a card payment because a till was closed mid-payment | The server checks unfinished card payments with Dojo itself every 15 seconds. | `card_attempts_to_check`, `src/routes/cards.ts` |
 | Refund money that was never paid, or refund twice | Refunds only on closed bills, never more than is left on that payment, always approved by a manager's own PIN, card refunds go back to the same card through Dojo, and refunds can never be edited or deleted. Failed card refunds are kept but do not count. Cash refunds reduce the cash expected on the Z read. | `refund_before`, `journal_refund`, `trading_totals` |
 | Give friends or yourself free food or drink | Discounts only come from rules a manager sets in the back office; the till cannot set the amount (open ones are capped). The database checks the giver, or the approver's own PIN, has the rule's role, needs a note where set (e.g. whose staff meal), refuses your own PIN as approver, and journals every discount and removal. Discounts cannot be edited or deleted, only removed by someone with the same authority, and show by name on X and Z reads. | `order_discount_before`, `journal_discount`, `discount_rule_guard` |
+| Take cash from the drawer and call it a lift or a purchase | Floats, lifts and paid outs need a supervisor or manager (their own PIN for anyone else), cannot be edited or deleted, are journaled with who approved them, print a signed slip for the bag or receipt pot, and a lift can never exceed what should be in the drawer. The Z read's cash expected is float + cash sales − cash refunds − lifts − paid outs. | `cash_movement_before`, `trading_totals` |
 | Point a till at someone else's card machine | Only managers can link a machine, only machines on Innventure's Dojo account are accepted, and every change is journaled. | `device_admin_update`, `journal_device` |
 | Change a closed bill | Closed orders, their lines and payments are frozen. | triggers |
 | Quietly drop the service charge | Service charge is set from the site when a table bill opens. It can only be removed, never edited or raised, and removal needs a reason and supervisor approval, journaled with both names. | `guest_order_before_update` |
@@ -122,7 +123,6 @@ an append-only journal.
 1. Dojo: final check against Dojo's sandbox with Innventure's test keys; Dojo webhook as a
    second backstop; daily reconciliation of Dojo settlements against card payments and refunds.
 2. Off-database copy of daily journal hashes (above).
-4. Cash-up: expected versus counted cash per drawer, with variances journaled.
 5. Reports that surface patterns: voids, no-sales and discounts by staff member and shift.
 6. Session revocation list (to end a session before it expires, e.g. on clock-out).
 7. Independent penetration test before the Rusty Gun pilot.

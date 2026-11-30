@@ -202,3 +202,17 @@ button.row.service { width: 100%; background: transparent; border: 0; padding: 0
 .discount-rule:hover { background: rgba(127,127,127,.12); }
 .discount-row { display: flex; justify-content: space-between; width: 100%; background: none; border: 0; color: #4ade80; font: inherit; padding: 2px 0; cursor: pointer; text-align: left; }
 .text-input { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid rgba(127,127,127,.35); background: rgba(127,127,127,.08); color: inherit; font: inherit; }
+
+/* Cash */
+.dialog.cash { width: min(720px, 94vw); display: flex; flex-direction: column; gap: 12px; }
+.cash-figs { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+.cash-figs div { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 10px; background: rgba(127,127,127,.1); }
+.cash-figs span { font-size: 12px; opacity: .7; }
+.cash-figs div:first-child { background: rgba(232,166,64,.18); }
+.seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.seg-btn { padding: 12px; border-radius: 10px; border: 1px solid rgba(127,127,127,.3); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.seg-btn.on { background: #e8a640; color: #111; border-color: #e8a640; font-weight: 600; }
+.cash-moves { display: flex; flex-direction: column; gap: 4px; border-top: 1px solid rgba(127,127,127,.2); padding-top: 8px; }
+.cash-moves .row { display: flex; justify-content: space-between; gap: 12px; }
+.dialog.cash, .dialog.discount, .dialog.recent, .dialog.refund { max-height: 96vh; overflow: auto; }
+.dialog.cash .reasons .btn { padding-top: 10px; padding-bottom: 10px; }

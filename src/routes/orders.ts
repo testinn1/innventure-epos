@@ -8,6 +8,7 @@ import type { Dojo } from '../payments/dojo.js';
 import { cardRoutes } from './cards.js';
 import { refundRoutes } from './refunds.js';
 import { discountRoutes } from './discounts.js';
+import { cashRoutes } from './cash.js';
 import { queueTickets } from '../print/queue.js';
 import { readTicket, receiptTicket } from '../print/tickets.js';
 
@@ -124,6 +125,7 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
   const cards = cardRoutes(app, { pool, dojo, ctxOf, loadOrder, managerFor });
   refundRoutes(app, { pool, dojo, ctxOf, loadOrder, managerFor });
   discountRoutes(app, { pool, auth, ctxOf, loadOrder });
+  cashRoutes(app, { pool, auth, ctxOf });
 
   // If a till is closed mid-payment, the server still finds out from Dojo.
   if (dojo && opts.cardCheckSeconds > 0) {

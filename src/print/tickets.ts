@@ -154,6 +154,7 @@ interface Totals {
   payments: { tender: string; count: number; pence: number }[]; cash_pence: number;
   refunds?: { tender: string; count: number; pence: number }[]; refunds_pence?: number; gratuity_pence?: number;
   discounts?: { name: string; count: number }[]; discounts_pence?: number;
+  float_pence?: number; lifts_pence?: number; lifts_count?: number; paid_outs_pence?: number; paid_outs?: { reason: string; pence: number }[];
   voids: { count: number; pence: number }; service_removed: number; no_sales: number; open_bills: number;
 }
 export interface ReadData {
@@ -177,6 +178,9 @@ export function readTicket(r: ReadData): Buffer {
   for (const p of t.refunds ?? []) d.pair(`  Refunds ${p.tender === 'card' ? 'card' : 'cash'} (${p.count})`, `-${gbp(p.pence)}`);
   if (t.refunds_pence) d.bold(true).pair('Net takings', gbp(t.total_pence - t.refunds_pence)).bold(false);
   if (t.gratuity_pence) d.pair('  Card tips (not takings)', gbp(t.gratuity_pence));
+  if (t.float_pence) d.pair('  Float in', gbp(t.float_pence));
+  if (t.lifts_pence) d.pair(`  Cash lifts (${t.lifts_count ?? ''})`, `-${gbp(t.lifts_pence)}`);
+  for (const p of t.paid_outs ?? []) d.pair(`  Paid out: ${p.reason}`, `-${gbp(p.pence)}`);
   d.pair('  Cash expected in drawer', gbp(t.cash_pence));
   d.rule().bold(true).text('VAT').bold(false);
   for (const v of t.vat) d.pair(`  ${rateLabel(v.code, v.rate_bp)} on ${gbp(v.gross_pence)}`, gbp(v.vat_pence));
@@ -198,4 +202,23 @@ export function readTicket(r: ReadData): Buffer {
     if (r.cash.reason) d.hanging('  Reason: ', r.cash.reason);
   }
   return d.rule('=').cut().build();
+}
+
+// ------------------------------------------------------------------ cash slips
+
+/** A slip for the cash bag (lift) or the receipt pot (paid out), with a line to sign. */
+export function cashSlip(s: {
+  site: string; kind: 'float' | 'lift' | 'paid_out'; amountPence: number; reason: string | null;
+  by: string; approvedBy: string | null; at: Date; ref: string; language: Language; columns: number;
+}): Buffer {
+  const d = new Doc(s.columns, s.language);
+  const title = s.kind === 'lift' ? 'CASH LIFT' : s.kind === 'paid_out' ? 'PAID OUT' : 'FLOAT IN';
+  d.align('centre').big(true).bold(true).text(title, { width: Math.floor(s.columns / 2) }).big(false).text(s.site).bold(false).align('left').rule();
+  d.bold(true).tall(true).pair('Amount', gbp(s.amountPence)).tall(false).bold(false);
+  if (s.reason) d.pair('For', s.reason);
+  d.pair('By', s.by);
+  if (s.approvedBy) d.pair('Approved by', s.approvedBy);
+  d.pair(dateTime(s.at), s.ref).rule().feed(2).text('Signed ______________________').feed(1);
+  if (s.kind === 'lift') d.text('Counted again in the office ______');
+  return d.cut().build();
 }
