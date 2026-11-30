@@ -22,7 +22,7 @@ jobs:
           node-version: 22
       - run: pip install pefile asn1crypto cryptography
       - run: OUT=dist hub/windows/build.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: innventure-hub-windows
           path: dist/*
