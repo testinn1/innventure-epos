@@ -3,12 +3,16 @@ import { adminCall, AdminError, type Me, type Site } from './api';
 import { Activity, Devices, Managers, Printers, Staff } from './Pages';
 import { Reports, Sites } from './Sites';
 import { Discounts } from './Discounts';
+import { FloorPlan } from './FloorPlan';
+import { Layouts } from './Layouts';
 import { ImportPage, Products } from './Products';
 import './admin.css';
 
-type Page = 'products' | 'discounts' | 'import' | 'staff' | 'devices' | 'printers' | 'sites' | 'reports' | 'managers' | 'activity';
+type Page = 'products' | 'layouts' | 'tables' | 'discounts' | 'import' | 'staff' | 'devices' | 'printers' | 'sites' | 'reports' | 'managers' | 'activity';
 const PAGES: { id: Page; label: string; adminOnly?: boolean }[] = [
   { id: 'products', label: 'Products & prices' },
+  { id: 'layouts', label: 'Till layouts' },
+  { id: 'tables', label: 'Table plans' },
   { id: 'discounts', label: 'Discounts' },
   { id: 'import', label: 'Import from Tevalis' },
   { id: 'staff', label: 'Staff' },
@@ -70,6 +74,8 @@ export function Admin() {
           {page === 'devices' && <Devices {...props} />}
           {page === 'printers' && <Printers {...props} />}
           {page === 'discounts' && <Discounts {...props} />}
+          {page === 'layouts' && <Layouts {...props} />}
+          {page === 'tables' && <FloorPlan {...props} />}
           {page === 'reports' && <Reports {...props} />}
           {page === 'sites' && <Sites {...props} onSaved={refresh} />}
           {page === 'managers' && me.role === 'admin' && <Managers {...props} />}

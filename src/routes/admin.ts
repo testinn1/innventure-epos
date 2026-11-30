@@ -135,7 +135,7 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
   // ------------------------------------------------------------ sites and products
 
   app.get('/v1/admin/sites', async (req) => asAdmin(req, async (c) => ({
-    sites: (await c.query(`select id, code, name, site_type, service_charge_bp, float_pence, active, legal_name, address, phone, vat_number, receipt_footer,
+    sites: (await c.query(`select id, code, name, site_type, service_charge_bp, float_pence, till_layout_id, active, legal_name, address, phone, vat_number, receipt_footer,
                                   encode(logo_bitmap, 'base64') as logo, logo_width, logo_height
                              from site order by name`)).rows,
   })));
@@ -392,6 +392,207 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
       }
       if (b.receiptPrinterId !== undefined) await c.query(`update device set receipt_printer_id = $2 where id = $1`, [id, b.receiptPrinterId]);
       if (b.dojoTerminalId !== undefined) await c.query(`update device set dojo_terminal_id = $2 where id = $1`, [id, b.dojoTerminalId]);
+      return { ok: true };
+    });
+  });
+
+  // ---------------------------------------------------------------- table plans
+
+  const TableIn = z.object({
+    id: z.number().int().positive().optional(),
+    label: z.string().trim().min(1).max(20),
+    seats: z.number().int().min(1).max(40),
+    shape: z.enum(['square', 'round', 'rect']),
+    x: z.number().int().min(0).max(99), y: z.number().int().min(0).max(99),
+    w: z.number().int().min(3).max(40), h: z.number().int().min(3).max(40),
+  }).strict();
+  const PlanIn = z.object({
+    areas: z.array(z.object({
+      id: z.number().int().positive().optional(),
+      name: z.string().trim().min(1).max(30),
+      tables: z.array(TableIn).max(200),
+    }).strict()).max(20),
+  }).strict();
+
+  async function loadPlan(c: pg.PoolClient, code: string) {
+    const site = (await c.query<{ id: number }>(`select id from site where code = $1`, [code])).rows[0];
+    if (!site) throw new HttpError(404, 'not_found', 'Site not found');
+    const areas = (await c.query(`select id, name from floor_area where site_id = $1 and active order by sort, id`, [site.id])).rows;
+    const tables = (await c.query(`select id, area_id, label, seats, shape, x, y, w, h from dining_table where site_id = $1 and active order by label`, [site.id])).rows;
+    return { site: site.id, areas: areas.map((a) => ({ ...a, tables: tables.filter((t) => t.area_id === a.id).map(({ area_id: _a, ...t }) => t) })) };
+  }
+
+  app.get('/v1/admin/floor/:code', async (req) => {
+    const code = SiteCode.parse((req.params as { code: string }).code);
+    return asAdmin(req, (c) => loadPlan(c, code));
+  });
+
+  // Saves the whole plan for a site. Tables and areas left out are switched off, never deleted,
+  // so old bills still make sense.
+  app.post('/v1/admin/floor/:code', async (req) => {
+    const code = SiteCode.parse((req.params as { code: string }).code);
+    const b = PlanIn.parse(req.body);
+    const labels = b.areas.flatMap((a) => a.tables.map((t) => t.label.toLowerCase()));
+    if (new Set(labels).size !== labels.length) throw new HttpError(400, 'bad_request', 'Two tables have the same name');
+    return asAdmin(req, async (c) => {
+      const { site } = await loadPlan(c, code);
+      const keepAreas: number[] = [];
+      const keepTables: number[] = [];
+      // Switch off tables first so names can be reused across areas.
+      const incomingIds = b.areas.flatMap((a) => a.tables.map((t) => t.id).filter(Boolean)) as number[];
+      await c.query(`update dining_table set active = false where site_id = $1 and active and not (id = any($2))`, [site, incomingIds]);
+      for (const [i, a] of b.areas.entries()) {
+        let areaId = a.id;
+        if (areaId) {
+          const r = await c.query(`update floor_area set name = $3, sort = $4, active = true where id = $1 and site_id = $2`, [areaId, site, a.name, i]);
+          if (!r.rowCount) throw new HttpError(404, 'not_found', 'Area not found');
+        } else {
+          areaId = (await c.query<{ id: number }>(`insert into floor_area (site_id, name, sort) values ($1, $2, $3) returning id`, [site, a.name, i])).rows[0]!.id;
+        }
+        keepAreas.push(areaId);
+        for (const t of a.tables) {
+          if (t.id) {
+            const r = await c.query(
+              `update dining_table set area_id = $3, label = $4, seats = $5, shape = $6, x = $7, y = $8, w = $9, h = $10, active = true
+                where id = $1 and site_id = $2`, [t.id, site, areaId, t.label, t.seats, t.shape, t.x, t.y, t.w, t.h]);
+            if (!r.rowCount) throw new HttpError(404, 'not_found', 'Table not found');
+            keepTables.push(t.id);
+          } else {
+            keepTables.push((await c.query<{ id: number }>(
+              `insert into dining_table (site_id, area_id, label, seats, shape, x, y, w, h) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
+              [site, areaId, t.label, t.seats, t.shape, t.x, t.y, t.w, t.h])).rows[0]!.id);
+          }
+        }
+      }
+      await c.query(`update floor_area set active = false where site_id = $1 and active and not (id = any($2))`, [site, keepAreas]);
+      return loadPlan(c, code);
+    });
+  });
+
+  // ---------------------------------------------------------------- till layouts
+
+  const Colour = z.string().regex(/^#[0-9a-f]{6}$/).nullable();
+  const LayoutIn = z.object({
+    name: z.string().trim().min(2).max(40),
+    cols: z.number().int().min(3).max(8),
+    rows: z.number().int().min(3).max(8),
+    pages: z.array(z.object({
+      name: z.string().trim().min(1).max(20),
+      colour: Colour,
+      buttons: z.array(z.object({
+        pos: z.number().int().min(0).max(63),
+        plu: z.number().int().positive(),
+        label: z.string().trim().min(1).max(24).nullable(),
+        colour: Colour,
+      }).strict()).max(64),
+    }).strict()).max(20),
+  }).strict();
+
+  async function loadLayout(c: pg.PoolClient, id: number) {
+    const l = (await c.query(`select id, name, cols, rows, updated_at from till_layout where id = $1`, [id])).rows[0];
+    if (!l) throw new HttpError(404, 'not_found', 'Layout not found');
+    const pages = (await c.query(
+      `select p.id, p.name, p.colour, coalesce(json_agg(json_build_object('pos', b.pos, 'plu', b.plu, 'label', b.label, 'colour', b.colour,
+                'name', (select name from product where plu = b.plu)) order by b.pos) filter (where b.id is not null), '[]') as buttons
+         from till_layout_page p left join till_layout_button b on b.page_id = p.id
+        where p.layout_id = $1 group by p.id order by p.sort, p.id`, [id])).rows;
+    const sites = (await c.query(`select code from site where till_layout_id = $1 order by name`, [id])).rows.map((r) => r.code);
+    return { ...l, pages, sites };
+  }
+
+  app.get('/v1/admin/layouts', async (req) => asAdmin(req, async (c) => ({
+    layouts: (await c.query(
+      `select l.id, l.name, l.cols, l.rows, l.updated_at,
+              (select count(*) from till_layout_page p where p.layout_id = l.id)::int as pages,
+              (select coalesce(array_agg(s.code order by s.name), '{}') from site s where s.till_layout_id = l.id) as sites
+         from till_layout l order by l.name`)).rows,
+  })));
+
+  app.get('/v1/admin/layouts/:id', async (req) => {
+    const id = z.coerce.number().int().positive().parse((req.params as { id: string }).id);
+    return asAdmin(req, (c) => loadLayout(c, id));
+  });
+
+  // A new layout: empty, a copy of another, or built from a site's products by course and category.
+  app.post('/v1/admin/layouts', async (req) => {
+    const b = z.object({
+      name: z.string().trim().min(2).max(40),
+      copyFrom: z.number().int().positive().optional(),
+      fromSite: SiteCode.optional(),
+    }).strict().parse(req.body);
+    return asAdmin(req, async (c) => {
+      const id = (await c.query<{ id: number }>(`insert into till_layout (name) values ($1) returning id`, [b.name])).rows[0]!.id;
+      if (b.copyFrom) {
+        const src = await loadLayout(c, b.copyFrom);
+        await c.query(`update till_layout set cols = $2, rows = $3 where id = $1`, [id, src.cols, src.rows]);
+        for (const [i, p] of (src.pages as { name: string; colour: string | null; buttons: { pos: number; plu: number; label: string | null; colour: string | null }[] }[]).entries()) {
+          const pid = (await c.query<{ id: number }>(`insert into till_layout_page (layout_id, name, colour, sort) values ($1, $2, $3, $4) returning id`, [id, p.name, p.colour, i])).rows[0]!.id;
+          for (const x of p.buttons) await c.query(`insert into till_layout_button (page_id, pos, plu, label, colour) values ($1, $2, $3, $4, $5)`, [pid, x.pos, x.plu, x.label, x.colour]);
+        }
+      } else if (b.fromSite) {
+        // One page per category, in course order, one button per product (sizes share one).
+        const rows = (await c.query<{ category: string; plu: number; name: string; measure: string | null; course: string }>(
+          `select coalesce(p.category, 'Other') as category, p.plu, p.name, p.measure, p.default_course as course
+             from site_product sp join product p on p.id = sp.product_id join site s on s.id = sp.site_id
+            where s.code = $1 and sp.available and p.active
+            order by array_position(array['drinks','small','large','dessert','none'], p.default_course::text), p.category nulls last, p.name`, [b.fromSite])).rows;
+        const byCat = new Map<string, number[]>();
+        const seen = new Set<string>();
+        for (const r of rows) {
+          const base = (r.measure && r.name.endsWith(` ${r.measure}`) ? r.name.slice(0, -r.measure.length - 1) : r.name).toLowerCase();
+          const k = `${r.category}|${base}`;
+          if (seen.has(k)) continue;
+          seen.add(k);
+          byCat.set(r.category, [...(byCat.get(r.category) ?? []), r.plu]);
+        }
+        let sort = 0;
+        for (const [cat, plus] of byCat) {
+          for (let start = 0; start < plus.length && sort < 20; start += 25) {
+            const pid = (await c.query<{ id: number }>(`insert into till_layout_page (layout_id, name, sort) values ($1, $2, $3) returning id`,
+              [id, (start ? `${cat} ${start / 25 + 1}` : cat).slice(0, 20), sort++])).rows[0]!.id;
+            for (const [i, plu] of plus.slice(start, start + 25).entries()) {
+              await c.query(`insert into till_layout_button (page_id, pos, plu) values ($1, $2, $3)`, [pid, i, plu]);
+            }
+          }
+        }
+      }
+      await c.query(`update till_layout set updated_at = now() where id = $1`, [id]);
+      return loadLayout(c, id);
+    });
+  });
+
+  // Saves a layout in full: its pages and every button on them.
+  app.post('/v1/admin/layouts/:id', async (req) => {
+    const id = z.coerce.number().int().positive().parse((req.params as { id: string }).id);
+    const b = LayoutIn.parse(req.body);
+    for (const p of b.pages) {
+      if (new Set(p.buttons.map((x) => x.pos)).size !== p.buttons.length) throw new HttpError(400, 'bad_request', `Two buttons share a place on ${p.name}`);
+      if (p.buttons.some((x) => x.pos >= b.cols * b.rows)) throw new HttpError(400, 'bad_request', `A button on ${p.name} is off the grid; make the grid bigger or move it`);
+    }
+    return asAdmin(req, async (c) => {
+      const plus = [...new Set(b.pages.flatMap((p) => p.buttons.map((x) => x.plu)))];
+      const known = new Set((await c.query<{ plu: number }>(`select plu from product where plu = any($1)`, [plus])).rows.map((r) => r.plu));
+      const missing = plus.filter((p) => !known.has(p));
+      if (missing.length) throw new HttpError(400, 'bad_request', `No product with PLU ${missing.slice(0, 5).join(', ')}`);
+      const r = await c.query(`update till_layout set name = $2, cols = $3, rows = $4 where id = $1`, [id, b.name, b.cols, b.rows]);
+      if (!r.rowCount) throw new HttpError(404, 'not_found', 'Layout not found');
+      await c.query(`delete from till_layout_page where layout_id = $1`, [id]);
+      for (const [i, p] of b.pages.entries()) {
+        const pid = (await c.query<{ id: number }>(`insert into till_layout_page (layout_id, name, colour, sort) values ($1, $2, $3, $4) returning id`, [id, p.name, p.colour, i])).rows[0]!.id;
+        for (const x of p.buttons) await c.query(`insert into till_layout_button (page_id, pos, plu, label, colour) values ($1, $2, $3, $4, $5)`, [pid, x.pos, x.plu, x.label, x.colour]);
+      }
+      await c.query(`update till_layout set updated_at = now() where id = $1`, [id]);
+      return loadLayout(c, id);
+    });
+  });
+
+  // Which layout a site's tills use (none: buttons by course and category, as before).
+  app.post('/v1/admin/sites/:code/layout', async (req) => {
+    const code = SiteCode.parse((req.params as { code: string }).code);
+    const b = z.object({ layoutId: z.number().int().positive().nullable() }).strict().parse(req.body);
+    return asAdmin(req, async (c) => {
+      const r = await c.query(`update site set till_layout_id = $2 where code = $1`, [code, b.layoutId]);
+      if (!r.rowCount) throw new HttpError(404, 'not_found', 'Site not found');
       return { ok: true };
     });
   });

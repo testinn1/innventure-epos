@@ -9,6 +9,8 @@ import { Reports } from './Reports';
 import { CardWait } from './CardWait';
 import { RecentBills } from './RecentBills';
 import { Cash } from './Cash';
+import { TablePlan } from './TablePlan';
+import type { MenuLayout } from './api';
 import { Discount, RemoveDiscount } from './Discount';
 import type { CardAttempt, Order as OrderT } from './api';
 
@@ -24,6 +26,8 @@ type Modal =
   | { kind: 'recent' }
   | { kind: 'discount' }
   | { kind: 'cash' }
+  | { kind: 'plan' }
+  | { kind: 'move' }
   | { kind: 'undiscount'; id: string }
   | { kind: 'done'; change: number; total: number; orderId: string }
   | { kind: 'reports' }
@@ -50,6 +54,9 @@ const VOID_REASONS = ['Rung in twice', 'Customer changed mind', 'Wrong item', 'I
 
 export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   const [menu, setMenu] = useState<MenuItem[]>([]);
+  const [layout, setLayout] = useState<MenuLayout | null>(null);
+  const [page, setPage] = useState(0);
+  const [hasPlan, setHasPlan] = useState(false);
   const [orders, setOrders] = useState<OrderSummary[]>([]);
   const [order, setOrder] = useState<Order | null>(null);
   const [tab, setTab] = useState<MenuItem['course']>('drinks');
@@ -79,8 +86,10 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   const refreshOrders = useCallback(() => api.openOrders().then((r) => setOrders(r.orders)).catch(fail), []);
 
   useEffect(() => {
+    api.tables().then((p) => setHasPlan(p.tables.length > 0)).catch(() => {});
     api.menu().then((r) => {
       setMenu(r.items);
+      setLayout(r.layout);
       const first = COURSES.find((c) => r.items.some((i) => i.course === c.id));
       if (first) setTab(first.id);
     }).catch(fail);
@@ -155,7 +164,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
 
       <aside className="orders">
         <div className="side-head">Open bills</div>
-        <button className="btn primary wide" onClick={() => setModal({ kind: 'new' })}>New table</button>
+        <button className="btn primary wide" onClick={() => setModal({ kind: hasPlan ? 'plan' : 'new' })}>{hasPlan ? 'Tables' : 'New table'}</button>
         <button className="btn wide" onClick={() => run(async () => { setOrder(await api.open('bar')); refreshOrders(); })}>Bar sale</button>
         <div className="order-list">
           {orders.map((o) => (
@@ -169,6 +178,8 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
       </aside>
 
       <main className="products">
+        {layout ? <LayoutGrid layout={layout} menu={menu} page={page} onPage={setPage} disabled={busy || order?.status === 'closed'}
+          onAdd={add} onSizes={setSizes} /> : <>
         <nav className="tabs">
           {tabs.map((c) => (
             <button key={c.id} className={`tab ${tab === c.id ? 'on' : ''}`} onClick={() => { setTab(c.id); setCategory(null); }}>{c.label}</button>
@@ -195,10 +206,12 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
               </button>
             ))}
         </div>
+        </>}
       </main>
 
       <section className="basket">
-        {order ? <Basket order={order} onPark={() => setOrder(null)} onLine={(line) => setModal({ kind: 'line', line })}
+        {order ? <Basket order={order} onMove={hasPlan || order.order_type === 'table' ? () => setModal({ kind: 'move' }) : undefined}
+          onCovers={(n) => run(async () => setOrder(await api.setCovers(order.id, n)))} onPark={() => setOrder(null)} onLine={(line) => setModal({ kind: 'line', line })}
           onPrintBill={() => run(async () => { await api.printReceipt(order.id); setToastOk('Bill sent to the printer'); })}
           onDiscount={() => setModal({ kind: 'discount' })} /> :
           <div className="empty">Pick a bill or tap a product to start a bar sale</div>}
@@ -325,6 +338,11 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
           onDone={(o) => { setOrder(o); setModal(null); refreshOrders(); }} /> : null;
       })()}
 
+      {(modal?.kind === 'plan' || modal?.kind === 'move') && <TablePlan mode={modal.kind === 'plan' ? 'open' : 'move'} current={order?.table_label}
+        onClose={() => setModal(null)}
+        onOpenBill={(id) => run(async () => { setOrder(await api.order(id)); setModal(null); })}
+        onNewBill={(label, covers) => run(async () => { setOrder(await api.open('table', label, covers)); setModal(null); refreshOrders(); })}
+        onMove={(label) => run(async () => { if (order) { setOrder(await api.moveTable(order.id, label)); setToastOk(`Moved to table ${label}`); } setModal(null); refreshOrders(); })} />}
       {modal?.kind === 'cash' && <Cash me={me} onClose={() => setModal(null)} onToast={setToastOk} />}
       {modal?.kind === 'recent' && <RecentBills me={me} onClose={() => setModal(null)} onToast={setToast} />}
 
@@ -349,7 +367,10 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   );
 }
 
-function Basket({ order, onLine, onPark, onPrintBill, onDiscount }: { order: Order; onLine: (l: Line) => void; onPark: () => void; onPrintBill: () => void; onDiscount: () => void }) {
+function Basket({ order, onLine, onPark, onPrintBill, onDiscount, onMove, onCovers }: {
+  order: Order; onLine: (l: Line) => void; onPark: () => void; onPrintBill: () => void; onDiscount: () => void;
+  onMove?: () => void; onCovers: (n: number) => void;
+}) {
   const groups = useMemo(() => COURSES.map((c) => ({ ...c, lines: order.lines.filter((l) => l.course === c.id) }))
     .filter((g) => g.lines.length > 0), [order]);
   const state = (lines: Line[]) => {
@@ -362,8 +383,15 @@ function Basket({ order, onLine, onPark, onPrintBill, onDiscount }: { order: Ord
   return (
     <div className="lines">
       <div className="basket-head">
-        <span>{tableName(order.table_label, order.order_type)}</span>
+        <span>{tableName(order.table_label, order.order_type)}
+          {order.order_type === 'table' && <span className="covers-pill">
+            <button aria-label="Fewer guests" onClick={() => onCovers(Math.max(1, (order.covers ?? 1) - 1))}>−</button>
+            {order.covers ?? '–'} guests
+            <button aria-label="More guests" onClick={() => onCovers(Math.min(99, (order.covers ?? 0) + 1))}>+</button>
+          </span>}
+        </span>
         <span className="row-btns">
+          {order.order_type === 'table' && onMove && <button className="btn ghost small-btn" onClick={onMove}>Move</button>}
           <button className="btn ghost small-btn" disabled={order.due_pence === 0} onClick={onPrintBill}>Print bill</button>
           <button className="btn ghost small-btn" disabled={order.lines.every((l) => l.status !== 'active')} onClick={onDiscount}>Discount</button>
           <button className="btn ghost small-btn" onClick={onPark}>Park</button>
@@ -564,5 +592,52 @@ function Pay({ remaining, card, error, onPay, onCard, onCancel }: {
         <button className="btn wide" onClick={onCancel}>Back</button>
       </div>
     </div>
+  );
+}
+
+/** The site's till layout: pages of buttons in the places a manager set in the back office. */
+function LayoutGrid({ layout, menu, page, onPage, disabled, onAdd, onSizes }: {
+  layout: MenuLayout; menu: MenuItem[]; page: number; onPage: (n: number) => void; disabled: boolean;
+  onAdd: (i: MenuItem) => void; onSizes: (t: Tile) => void;
+}) {
+  const p = layout.pages[Math.min(page, layout.pages.length - 1)];
+  const byPlu = useMemo(() => new Map(menu.map((i) => [i.plu, i])), [menu]);
+  // A button for one size of a drink offers all its sizes, as on the standard screen.
+  const groups = useMemo(() => {
+    const g = new Map<string, MenuItem[]>();
+    for (const i of menu) if (i.measure) g.set(i.group_key, [...(g.get(i.group_key) ?? []), i]);
+    for (const v of g.values()) v.sort((a, b) => a.price_pence - b.price_pence);
+    return g;
+  }, [menu]);
+  const cells = Array.from({ length: layout.cols * layout.rows }, (_, pos) => p?.buttons.find((b) => b.pos === pos) ?? null);
+  return (
+    <>
+      <nav className="tabs">
+        {layout.pages.map((pg, i) => (
+          <button key={pg.id} className={`tab ${pg === p ? 'on' : ''}`} style={pg.colour && pg === p ? { background: pg.colour, borderColor: pg.colour, color: '#111' } : undefined}
+            onClick={() => onPage(i)}>{pg.name}</button>
+        ))}
+      </nav>
+      <div className="grid layout-grid" style={{ gridTemplateColumns: `repeat(${layout.cols}, 1fr)`, gridTemplateRows: `repeat(${layout.rows}, 1fr)` }}>
+        {cells.map((b, pos) => {
+          const item = b ? byPlu.get(b.plu) : undefined;
+          if (!b || !item) return <div key={pos} className="cell-empty" />;
+          const sizes = item.measure ? groups.get(item.group_key) ?? [item] : [item];
+          const style = b.colour ? { borderLeft: `6px solid ${b.colour}` } : undefined;
+          return sizes.length > 1 ? (
+            <button key={pos} className="product sizes" style={style} disabled={disabled}
+              onClick={() => onSizes({ key: item.group_key, name: b.label ?? item.base_name, items: sizes })}>
+              <span className="pname">{b.label ?? item.base_name}</span>
+              <span className="pprice">{sizes.length} sizes · from {money(sizes[0]!.price_pence)}</span>
+            </button>
+          ) : (
+            <button key={pos} className="product" style={style} disabled={disabled} onClick={() => onAdd(item)}>
+              <span className="pname">{b.label ?? item.name}</span>
+              <span className="pprice">{money(item.price_pence)}</span>
+            </button>
+          );
+        })}
+      </div>
+    </>
   );
 }

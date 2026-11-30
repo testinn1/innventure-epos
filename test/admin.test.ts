@@ -220,3 +220,54 @@ describe('Tevalis import', () => {
     expect(r.statusCode).toBe(401);
   });
 });
+
+describe('table plans and till layouts', () => {
+  it('saves a table plan, switches off tables left out, and journals names', async () => {
+    const plan = {
+      areas: [
+        { name: 'Restaurant', tables: [
+          { label: '1', seats: 4, shape: 'square', x: 2, y: 2, w: 8, h: 8 },
+          { label: '2', seats: 2, shape: 'round', x: 14, y: 2, w: 6, h: 6 },
+        ] },
+        { name: 'Garden', tables: [{ label: 'G1', seats: 6, shape: 'rect', x: 2, y: 2, w: 14, h: 8 }] },
+      ],
+    };
+    const r = (await post('/v1/admin/floor/WELLY', plan, adminCookie)).json();
+    expect(r.areas.map((a: { name: string }) => a.name)).toEqual(['Restaurant', 'Garden']);
+    expect(r.areas[0].tables).toHaveLength(2);
+    // Drop table 2 and rename G1.
+    const next = { areas: [
+      { id: r.areas[0].id, name: 'Restaurant', tables: [r.areas[0].tables.find((t: { label: string }) => t.label === '1')] },
+      { id: r.areas[1].id, name: 'Garden', tables: [{ ...r.areas[1].tables[0], label: 'Garden 1' }] },
+    ] };
+    const r2 = (await post('/v1/admin/floor/WELLY', next, adminCookie)).json();
+    expect(r2.areas.flatMap((a: { tables: { label: string }[] }) => a.tables.map((t) => t.label)).sort()).toEqual(['1', 'Garden 1']);
+    expect((await owner.query(`select active from dining_table where label = '2'`)).rows[0].active).toBe(false);
+    expect((await post('/v1/admin/floor/WELLY', { areas: [{ name: 'X', tables: [plan.areas[0]!.tables[0], plan.areas[0]!.tables[0]] }] }, adminCookie)).statusCode).toBe(400);
+    expect((await post('/v1/admin/floor/WELLY', plan)).statusCode).not.toBe(200);
+    const j = await owner.query(`select count(*)::int as n from journal where event in ('table.created', 'table.changed')`);
+    expect(j.rows[0].n).toBeGreaterThanOrEqual(4);
+  });
+
+  it('builds a layout from a site, saves it, and gives it to a site', async () => {
+    const l = (await post('/v1/admin/layouts', { name: 'Pub standard', fromSite: 'RUSTY' }, adminCookie)).json();
+    expect(l.pages.length).toBeGreaterThan(0);
+    expect(l.pages[0].buttons.length).toBeGreaterThan(0);
+    const save = {
+      name: 'Pub standard', cols: 5, rows: 4,
+      pages: [{ name: 'Favourites', colour: '#e8a640', buttons: [
+        { pos: 0, plu: 221413, label: 'Coke', colour: '#c0392b' },
+        { pos: 6, plu: 237713, label: null, colour: null },
+      ] }],
+    };
+    const saved = (await post(`/v1/admin/layouts/${l.id}`, save, adminCookie)).json();
+    expect(saved.pages[0].buttons.map((b: { pos: number }) => b.pos)).toEqual([0, 6]);
+    expect((await post(`/v1/admin/layouts/${l.id}`, { ...save, pages: [{ ...save.pages[0], buttons: [{ pos: 25, plu: 221413, label: null, colour: null }] }] }, adminCookie)).statusCode).toBe(400);
+    expect((await post(`/v1/admin/layouts/${l.id}`, { ...save, pages: [{ ...save.pages[0], buttons: [{ pos: 1, plu: 999999999, label: null, colour: null }] }] }, adminCookie)).statusCode).toBe(400);
+    const copy = (await post('/v1/admin/layouts', { name: 'Pub copy', copyFrom: l.id }, adminCookie)).json();
+    expect(copy.pages[0].buttons).toHaveLength(2);
+    expect((await post('/v1/admin/sites/RUSTY/layout', { layoutId: l.id }, adminCookie)).statusCode).toBe(200);
+    expect((await get('/v1/admin/layouts', adminCookie)).json().layouts.find((x: { id: number }) => x.id === l.id).sites).toEqual(['RUSTY']);
+    await post('/v1/admin/sites/RUSTY/layout', { layoutId: null }, adminCookie);
+  });
+});

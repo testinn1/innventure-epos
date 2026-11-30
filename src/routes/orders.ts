@@ -9,6 +9,7 @@ import { cardRoutes } from './cards.js';
 import { refundRoutes } from './refunds.js';
 import { discountRoutes } from './discounts.js';
 import { cashRoutes } from './cash.js';
+import { tableRoutes } from './tables.js';
 import { queueTickets } from '../print/queue.js';
 import { readTicket, receiptTicket } from '../print/tickets.js';
 
@@ -19,6 +20,7 @@ const Pin = z.string().max(8);
 const OpenOrder = z.object({
   orderType: z.enum(['table', 'bar', 'takeaway']),
   tableLabel: z.string().trim().min(1).max(20).optional(),
+  covers: z.number().int().min(1).max(99).optional(),
 }).strict();
 
 // Deliberately no price, name or VAT fields: the database decides those.
@@ -94,7 +96,7 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
 
   async function loadOrder(c: pg.PoolClient, id: string) {
     const o = await c.query(
-      `select id, order_type, table_label, status, opened_by, opened_at, closed_at, service_charge_bp,
+      `select id, order_type, table_label, covers, status, opened_by, opened_at, closed_at, service_charge_bp,
               service_removed_reason, order_lines_total(id) as items_pence, order_service(id) as service_pence,
               order_discount_total(id) as discount_pence, order_due(id) as due_pence, order_paid(id) as paid_pence
          from guest_order where id = $1`, [id]);
@@ -126,6 +128,7 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
   refundRoutes(app, { pool, dojo, ctxOf, loadOrder, managerFor });
   discountRoutes(app, { pool, auth, ctxOf, loadOrder });
   cashRoutes(app, { pool, auth, ctxOf });
+  tableRoutes(app, { pool, ctxOf, loadOrder });
 
   // If a till is closed mid-payment, the server still finds out from Dojo.
   if (dojo && opts.cardCheckSeconds > 0) {
@@ -149,7 +152,21 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
          from site_product sp join product p on p.id = sp.product_id
         where sp.site_id = $1 and sp.available and p.active
         order by p.category nulls last, p.name`, [req.device!.siteId]);
-    return { items: rows };
+    // The site's till layout, if it has one: pages of buttons in fixed places. Buttons for
+    // products this site does not sell are left out; prices always come from the site.
+    const lay = (await pool.query<{ id: number; name: string; cols: number; rows: number }>(
+      `select l.id, l.name, l.cols, l.rows from site s join till_layout l on l.id = s.till_layout_id where s.id = $1`, [req.device!.siteId])).rows[0];
+    let layout = null;
+    if (lay) {
+      const sold = new Set(rows.map((r) => r.plu));
+      const pages = (await pool.query(
+        `select p.id, p.name, p.colour, coalesce(json_agg(json_build_object('pos', b.pos, 'plu', b.plu, 'label', b.label, 'colour', b.colour)
+                  order by b.pos) filter (where b.id is not null), '[]') as buttons
+           from till_layout_page p left join till_layout_button b on b.page_id = p.id
+          where p.layout_id = $1 group by p.id order by p.sort, p.id`, [lay.id])).rows;
+      layout = { ...lay, pages: pages.map((pg) => ({ ...pg, buttons: (pg.buttons as { plu: number }[]).filter((b) => sold.has(b.plu)) })) };
+    }
+    return { items: rows, layout };
   });
 
   app.post('/v1/orders', async (req) => {
@@ -162,9 +179,9 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
         if (open.rows[0]) throw new HttpError(409, 'table_open', `Table ${body.tableLabel} already has an open bill`);
       }
       const { rows } = await c.query<{ id: string }>(
-        `insert into guest_order (site_id, order_type, table_label, opened_by, opened_device)
-         values (app_site(), $1, $2, app_staff(), app_device()) returning id`,
-        [body.orderType, body.tableLabel ?? null]);
+        `insert into guest_order (site_id, order_type, table_label, covers, opened_by, opened_device)
+         values (app_site(), $1, $2, $3, app_staff(), app_device()) returning id`,
+        [body.orderType, body.tableLabel ?? null, body.covers ?? null]);
       return loadOrder(c, rows[0]!.id);
     });
   });

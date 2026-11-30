@@ -8,6 +8,14 @@ export interface CardResult { attempt: CardAttempt; order?: Order; notice?: stri
 export type Role = 'team' | 'supervisor' | 'manager' | 'admin';
 export type Course = 'none' | 'drinks' | 'small' | 'large' | 'dessert';
 export interface MenuItem { plu: number; name: string; price_pence: number; course: Course; category: string; measure: string | null; base_name: string; group_key: string }
+export interface LayoutButton { pos: number; plu: number; label: string | null; colour: string | null }
+export interface MenuLayout { id: number; name: string; cols: number; rows: number; pages: { id: number; name: string; colour: string | null; buttons: LayoutButton[] }[] }
+export interface PlanTable {
+  id: number; area_id: number; label: string; seats: number; shape: 'square' | 'round' | 'rect'; x: number; y: number; w: number; h: number;
+  order_id: string | null; covers: number | null; opened_at: string | null; left_pence: number | null; due_pence: number | null;
+  unsent: number; held: number; last_activity: string | null;
+}
+export interface Plan { areas: { id: number; name: string }[]; tables: PlanTable[]; loose: { order_id: string; label: string; covers: number | null; opened_at: string; left_pence: number }[] }
 export interface Line {
   id: string; plu: number; name: string; qty: number; unit_price_pence: number; line_total_pence: number;
   course: Course; note: string | null; status: 'active' | 'voided'; void_reason: string | null;
@@ -21,7 +29,7 @@ export interface CashPosition { standard_float_pence?: number; in_drawer_pence: 
 export interface ClosedSummary { id: string; order_type: string; table_label: string | null; closed_at: string; due_pence: number; refunded_pence: number }
 export interface Order {
   id: string; order_type: 'table' | 'bar' | 'takeaway'; table_label: string | null; status: 'open' | 'closed';
-  due_pence: number; paid_pence: number; lines: Line[]; payments: Payment[]; refunds?: Refund[];
+  due_pence: number; paid_pence: number; lines: Line[]; payments: Payment[]; refunds?: Refund[]; covers?: number | null;
   discount_pence?: number; discounts?: { id: string; name: string; kind: string; line_id: string | null; percent_bp: number | null; amount_pence: number | null; note: string | null; line_discount_pence: number | null }[];
   items_pence: number; service_pence: number; service_charge_bp: number; service_removed_reason: string | null;
   next_course: FoodCourse | null;
@@ -123,11 +131,14 @@ export const api = {
   signIn: (pin: string) => call<{ session: string; staff: Me['staff'] }>('POST', '/v1/auth/pin', { pin }),
   signOut: () => call('POST', '/v1/auth/logout').catch(() => {}),
   me: () => call<Me>('GET', '/v1/me'),
-  menu: () => call<{ items: MenuItem[] }>('GET', '/v1/menu'),
+  menu: () => call<{ items: MenuItem[]; layout: MenuLayout | null }>('GET', '/v1/menu'),
+  tables: () => call<Plan>('GET', '/v1/tables'),
+  moveTable: (orderId: string, tableLabel: string) => call<Order>('POST', `/v1/orders/${orderId}/move`, { tableLabel }),
+  setCovers: (orderId: string, covers: number) => call<Order>('POST', `/v1/orders/${orderId}/covers`, { covers }),
   openOrders: () => call<{ orders: OrderSummary[] }>('GET', '/v1/orders'),
   order: (id: string) => call<Order>('GET', `/v1/orders/${id}`),
-  open: (orderType: Order['order_type'], tableLabel?: string) =>
-    call<Order>('POST', '/v1/orders', { orderType, ...(tableLabel ? { tableLabel } : {}) }),
+  open: (orderType: Order['order_type'], tableLabel?: string, covers?: number) =>
+    call<Order>('POST', '/v1/orders', { orderType, ...(tableLabel ? { tableLabel } : {}), ...(covers ? { covers } : {}) }),
   addLine: (orderId: string, plu: number, qty: number, note?: string) => {
     const idempotencyKey = crypto.randomUUID();
     return retrying(() => call<Order>('POST', `/v1/orders/${orderId}/lines`, { idempotencyKey, plu, qty, ...(note ? { note } : {}) }));

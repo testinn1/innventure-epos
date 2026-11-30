@@ -81,3 +81,32 @@
 .bo-logo-controls input[type=range] { width: 160px; }
 .bo-check { display: flex; align-items: center; gap: 8px; flex-direction: row; }
 .bo-check input { width: auto; }
+
+/* Table plans and till layouts */
+.fp-areas { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 12px 0; }
+.fp-name { width: 180px; }
+.fp-wrap { display: grid; grid-template-columns: 1fr 280px; gap: 16px; align-items: start; }
+.fp-canvas { position: relative; aspect-ratio: 16 / 10; border: 1px solid var(--line, #d0d4dc); border-radius: 10px; touch-action: none;
+  background-image: radial-gradient(rgba(127,127,127,.25) 1px, transparent 1px); background-size: 5% 8%; user-select: none; }
+.fp-table { position: absolute; display: flex; flex-direction: column; align-items: center; justify-content: center; border: 2px solid #8a8f99;
+  border-radius: 8px; background: #fff8ec; cursor: grab; font-size: 13px; }
+.fp-table.round { border-radius: 50%; }
+.fp-table.sel { border-color: #e8a640; box-shadow: 0 0 0 3px rgba(232,166,64,.35); }
+.fp-table span { font-size: 11px; opacity: .7; }
+.fp-side { display: flex; flex-direction: column; gap: 10px; }
+.fp-props { display: flex; flex-direction: column; gap: 8px; }
+.ly-settings { display: flex; gap: 12px; align-items: end; }
+.ly-settings label { max-width: 240px; }
+.ly-page-tools { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+.ly-page-tools input { width: 160px; }
+.ly-swatches { display: inline-flex; gap: 4px; }
+.ly-swatch { width: 22px; height: 22px; border-radius: 5px; border: 1px solid #aab; cursor: pointer; padding: 0; }
+.ly-swatch.on { outline: 2px solid #111; outline-offset: 1px; }
+.ly-grid { display: grid; gap: 6px; }
+.ly-cell { min-height: 64px; border-radius: 8px; border: 1px dashed #c4c8d0; background: transparent; display: flex; flex-direction: column;
+  align-items: flex-start; justify-content: space-between; padding: 6px 8px; cursor: pointer; text-align: left; font: inherit; }
+.ly-cell.full { border-style: solid; background: #f6f7f9; }
+.ly-cell.sel { border-color: #e8a640; box-shadow: 0 0 0 3px rgba(232,166,64,.3); }
+.ly-cell span { font-size: 11px; opacity: .6; }
+.ly-results { display: flex; flex-direction: column; gap: 4px; max-height: 340px; overflow: auto; }
+.ly-result { display: flex; flex-direction: column; align-items: flex-start; padding: 6px 8px; border: 1px solid #e0e3e8; border-radius: 6px; background: #fff; cursor: pointer; text-align: left; font: inherit; }
