@@ -77,10 +77,11 @@ export interface ReceiptSite {
   name: string; legal_name: string | null; address: string | null; phone: string | null; vat_number: string | null; receipt_footer: string | null;
   logo_bitmap?: Buffer | null; logo_width?: number | null; logo_height?: number | null;
 }
-export interface ReceiptLine { qty: number; name: string; total_pence: number; vat_code: string; vat_rate_bp: number }
+/** total_pence is the price shown; net_pence (after discounts) is what VAT is worked out on. */
+export interface ReceiptLine { qty: number; name: string; total_pence: number; net_pence?: number; vat_code: string; vat_rate_bp: number }
 export interface ReceiptData {
   site: ReceiptSite; table: string; server: string; at: Date; final: boolean; orderRef: string;
-  lines: ReceiptLine[]; itemsPence: number; servicePence: number; serviceBp: number; totalPence: number;
+  lines: ReceiptLine[]; discounts?: { name: string; pence: number }[]; itemsPence: number; servicePence: number; serviceBp: number; totalPence: number;
   payments: { tender: string; amount_pence: number; change_pence: number }[];
   language: Language; columns: number;
 }
@@ -91,7 +92,7 @@ export function vatSummary(lines: ReceiptLine[]) {
   for (const l of lines) {
     const k = `${l.vat_code}:${l.vat_rate_bp}`;
     const v = by.get(k) ?? { code: l.vat_code, rate_bp: l.vat_rate_bp, gross: 0 };
-    v.gross += l.total_pence;
+    v.gross += l.net_pence ?? l.total_pence;
     by.set(k, v);
   }
   return [...by.values()].sort((a, b) => b.rate_bp - a.rate_bp).map((v) => {
@@ -127,6 +128,7 @@ export function receiptTicket(r: ReceiptData): Buffer {
     else d.hanging(`${l.qty} `, l.name).pair('', right);
   }
   d.rule().pair('Items', gbp(r.itemsPence));
+  for (const x of r.discounts ?? []) d.pair(x.name, `-${gbp(x.pence)}`);
   if (r.servicePence > 0) d.pair(`Service charge ${r.serviceBp / 100}% (optional)`, gbp(r.servicePence));
   d.bold(true).tall(true).pair(r.final ? 'TOTAL PAID' : 'TOTAL TO PAY', gbp(r.totalPence)).tall(false).bold(false);
   for (const p of r.payments) {
@@ -151,6 +153,7 @@ interface Totals {
   vat: { code: string; rate_bp: number; gross_pence: number; vat_pence: number; net_pence: number }[];
   payments: { tender: string; count: number; pence: number }[]; cash_pence: number;
   refunds?: { tender: string; count: number; pence: number }[]; refunds_pence?: number; gratuity_pence?: number;
+  discounts?: { name: string; count: number }[]; discounts_pence?: number;
   voids: { count: number; pence: number }; service_removed: number; no_sales: number; open_bills: number;
 }
 export interface ReadData {
@@ -167,7 +170,7 @@ export function readTicket(r: ReadData): Buffer {
     .big(false).text(r.site).bold(false).text(`${from} to ${dateTime(new Date(t.to))}`).align('left')
     .pair(`By ${r.by}`, dateTime(r.at)).rule('=');
   d.bold(true).pair('Total takings', gbp(t.total_pence)).bold(false)
-    .pair('  Items', gbp(t.items_pence)).pair('  Service charge', gbp(t.service_pence))
+    .pair('  Items', gbp(t.items_pence)).pair('  Discounts', `-${gbp(t.discounts_pence ?? 0)}`).pair('  Service charge', gbp(t.service_pence))
     .pair('Bills', String(t.bills)).pair('Average bill', t.bills ? gbp(Math.round(t.total_pence / t.bills)) : gbp(0)).rule();
   d.bold(true).text('Payments').bold(false);
   for (const p of t.payments) d.pair(`  ${p.tender === 'card' ? 'Card' : 'Cash'} (${p.count})`, gbp(p.pence));
@@ -186,6 +189,7 @@ export function readTicket(r: ReadData): Buffer {
     .pair('  Voids', `${t.voids.count}  ${gbp(t.voids.pence)}`)
     .pair('  Service charge removed', String(t.service_removed))
     .pair('  No sales', String(t.no_sales));
+  for (const x of t.discounts ?? []) d.pair(`  ${x.name}`, String(x.count));
   if (r.kind === 'X' && t.open_bills) d.pair('  Open bills now', String(t.open_bills));
   if (r.cash) {
     d.rule('=').bold(true).text('Cash').bold(false)

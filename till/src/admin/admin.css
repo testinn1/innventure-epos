@@ -79,3 +79,5 @@
 .bo-logo-controls { display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap; }
 .bo-logo-controls label { margin: 0; }
 .bo-logo-controls input[type=range] { width: 160px; }
+.bo-check { display: flex; align-items: center; gap: 8px; flex-direction: row; }
+.bo-check input { width: auto; }

@@ -8,6 +8,7 @@ import { PinPad } from './PinPad';
 import { Reports } from './Reports';
 import { CardWait } from './CardWait';
 import { RecentBills } from './RecentBills';
+import { Discount, RemoveDiscount } from './Discount';
 import type { CardAttempt, Order as OrderT } from './api';
 
 type Modal =
@@ -20,6 +21,8 @@ type Modal =
   | { kind: 'card'; attempt: CardAttempt }
   | { kind: 'nosale' }
   | { kind: 'recent' }
+  | { kind: 'discount' }
+  | { kind: 'undiscount'; id: string }
   | { kind: 'done'; change: number; total: number; orderId: string }
   | { kind: 'reports' }
   | null;
@@ -193,7 +196,8 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
 
       <section className="basket">
         {order ? <Basket order={order} onPark={() => setOrder(null)} onLine={(line) => setModal({ kind: 'line', line })}
-          onPrintBill={() => run(async () => { await api.printReceipt(order.id); setToastOk('Bill sent to the printer'); })} /> :
+          onPrintBill={() => run(async () => { await api.printReceipt(order.id); setToastOk('Bill sent to the printer'); })}
+          onDiscount={() => setModal({ kind: 'discount' })} /> :
           <div className="empty">Pick a bill or tap a product to start a bar sale</div>}
         <div className="totals">
           {order && order.order_type === 'table' && (
@@ -208,6 +212,13 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
               )}
             </>
           )}
+          {order && (order.discounts ?? []).map((d) => (
+            <button key={d.id} className="row discount-row" onClick={() => setModal({ kind: 'undiscount', id: d.id })}>
+              <span>{d.name}{d.line_id ? ` · ${order.lines.find((l) => l.id === d.line_id)?.name ?? ''}` : ''}</span>
+              <span>{d.line_id && d.line_discount_pence != null ? `−${money(d.line_discount_pence)}` : ''}</span>
+            </button>
+          ))}
+          {order && (order.discount_pence ?? 0) > 0 && <div className="row muted"><span>Discounts</span><span>−{money(order.discount_pence!)}</span></div>}
           <div className="row"><span>Total</span><span>{money(order?.due_pence ?? 0)}</span></div>
           {order && order.paid_pence > 0 && <div className="row muted"><span>Paid</span><span>{money(order.paid_pence)}</span></div>}
           <div className="row big"><span>To pay</span><span>{money(remaining)}</span></div>
@@ -303,6 +314,14 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
           await afterPayment(o, (p.tenderedPence ?? p.amountPence) - p.amountPence);
         })} />}
 
+      {modal?.kind === 'discount' && order && <Discount me={me} order={order} onCancel={() => setModal(null)}
+        onDone={(o) => { setOrder(o); setModal(null); refreshOrders(); setToastOk('Discount added. Recorded in the journal.'); }} />}
+      {modal?.kind === 'undiscount' && order && (() => {
+        const d = (order.discounts ?? []).find((x) => x.id === modal.id);
+        return d ? <RemoveDiscount me={me} order={order} discount={d} onCancel={() => setModal(null)}
+          onDone={(o) => { setOrder(o); setModal(null); refreshOrders(); }} /> : null;
+      })()}
+
       {modal?.kind === 'recent' && <RecentBills me={me} onClose={() => setModal(null)} onToast={setToast} />}
 
       {modal?.kind === 'card' && order && <CardWait me={me} attempt={modal.attempt}
@@ -326,7 +345,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   );
 }
 
-function Basket({ order, onLine, onPark, onPrintBill }: { order: Order; onLine: (l: Line) => void; onPark: () => void; onPrintBill: () => void }) {
+function Basket({ order, onLine, onPark, onPrintBill, onDiscount }: { order: Order; onLine: (l: Line) => void; onPark: () => void; onPrintBill: () => void; onDiscount: () => void }) {
   const groups = useMemo(() => COURSES.map((c) => ({ ...c, lines: order.lines.filter((l) => l.course === c.id) }))
     .filter((g) => g.lines.length > 0), [order]);
   const state = (lines: Line[]) => {
@@ -342,6 +361,7 @@ function Basket({ order, onLine, onPark, onPrintBill }: { order: Order; onLine: 
         <span>{tableName(order.table_label, order.order_type)}</span>
         <span className="row-btns">
           <button className="btn ghost small-btn" disabled={order.due_pence === 0} onClick={onPrintBill}>Print bill</button>
+          <button className="btn ghost small-btn" disabled={order.lines.every((l) => l.status !== 'active')} onClick={onDiscount}>Discount</button>
           <button className="btn ghost small-btn" onClick={onPark}>Park</button>
         </span>
       </div>

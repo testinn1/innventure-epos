@@ -93,6 +93,7 @@ function Figures({ t }: { t: Totals }) {
       <div className="fig"><span>VAT</span><b>{money(vat)}</b></div>
       <div className="fig"><span>Voids</span><b>{t.voids.count} · {money(t.voids.pence)}</b></div>
       <div className="fig"><span>No sales</span><b>{t.no_sales}</b></div>
+      <div className="fig"><span>Discounts</span><b>{money(t.discounts_pence ?? 0)}</b></div>
       <div className="fig"><span>Refunds</span><b>{money(t.refunds_pence ?? 0)}</b></div>
       <div className="fig"><span>Card tips</span><b>{money(t.gratuity_pence ?? 0)}</b></div>
       <div className="fig"><span>Cash expected</span><b>{money(t.cash_pence)}</b></div>

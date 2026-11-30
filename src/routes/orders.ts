@@ -7,6 +7,7 @@ import { HttpError } from '../lib/errors.js';
 import type { Dojo } from '../payments/dojo.js';
 import { cardRoutes } from './cards.js';
 import { refundRoutes } from './refunds.js';
+import { discountRoutes } from './discounts.js';
 import { queueTickets } from '../print/queue.js';
 import { readTicket, receiptTicket } from '../print/tickets.js';
 
@@ -94,14 +95,20 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
     const o = await c.query(
       `select id, order_type, table_label, status, opened_by, opened_at, closed_at, service_charge_bp,
               service_removed_reason, order_lines_total(id) as items_pence, order_service(id) as service_pence,
-              order_due(id) as due_pence, order_paid(id) as paid_pence
+              order_discount_total(id) as discount_pence, order_due(id) as due_pence, order_paid(id) as paid_pence
          from guest_order where id = $1`, [id]);
     if (!o.rows[0]) throw new HttpError(404, 'not_found', 'Order not found');
     const lines = await c.query(
       `select id, plu, name, qty, unit_price_pence, line_total_pence, vat_rate_bp, course, note, status,
               service_charge_exempt, sent_at, away_at,
-              added_by, added_at, voided_by, void_approved_by, void_reason
-         from order_line where order_id = $1 order by added_at, id`, [id]);
+              added_by, added_at, voided_by, void_approved_by, void_reason,
+              coalesce(a.discount, 0) as discount_pence, coalesce(a.net, 0) as net_pence
+         from order_line left join order_line_amounts($1) a on a.line_id = order_line.id
+        where order_id = $1 order by added_at, id`, [id]);
+    const discounts = await c.query(
+      `select d.id, d.name, d.kind, d.line_id, d.percent_bp, d.amount_pence, d.note, d.added_by, d.approved_by, d.added_at,
+              case when d.line_id is null then null else (select a.discount from order_line_amounts($1) a where a.line_id = d.line_id) end as line_discount_pence
+         from order_discount d where d.order_id = $1 and d.removed_at is null order by d.added_at`, [id]);
     const payments = await c.query(
       `select id, tender, amount_pence, tendered_pence, tendered_pence - amount_pence as change_pence,
               provider_ref, gratuity_pence, taken_by, taken_at,
@@ -111,11 +118,12 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
       `select id, payment_id, tender, amount_pence, reason, status, detail, approved_by, created_at
          from refund where order_id = $1 order by created_at`, [id]);
     const next = await c.query<{ course: string }>(NEXT_HELD_SQL, [id]);
-    return { ...o.rows[0], next_course: next.rows[0]?.course ?? null, lines: lines.rows, payments: payments.rows, refunds: refunds.rows };
+    return { ...o.rows[0], next_course: next.rows[0]?.course ?? null, lines: lines.rows, payments: payments.rows, refunds: refunds.rows, discounts: discounts.rows };
   }
 
   const cards = cardRoutes(app, { pool, dojo, ctxOf, loadOrder, managerFor });
   refundRoutes(app, { pool, dojo, ctxOf, loadOrder, managerFor });
+  discountRoutes(app, { pool, auth, ctxOf, loadOrder });
 
   // If a till is closed mid-payment, the server still finds out from Dojo.
   if (dojo && opts.cardCheckSeconds > 0) {
@@ -350,6 +358,17 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
                              from site where id = app_site()`)).rows[0];
   }
 
+  /** One receipt line per discount; bill discounts share out what is left after item discounts. */
+  function discountLines(order: Record<string, unknown>) {
+    const ds = (order.discounts ?? []) as { name: string; line_id: string | null; line_discount_pence: number | null; kind: string; percent_bp: number | null; amount_pence: number | null }[];
+    const total = order.discount_pence as number;
+    const items = ds.filter((d) => d.line_id).map((d) => ({ name: d.name, pence: d.line_discount_pence ?? 0 }));
+    const billPart = total - items.reduce((s, x) => s + x.pence, 0);
+    const bill = ds.filter((d) => !d.line_id);
+    if (bill.length) items.push({ name: bill.map((d) => d.kind === 'percent' ? `${d.name.replace(/\s*\d+%$/, '')} ${(d.percent_bp ?? 0) / 100}%` : d.name).join(', '), pence: billPart });
+    return items.filter((x) => x.pence > 0);
+  }
+
   // Prints the bill (open) or the VAT receipt (closed) on the till's receipt printer.
   app.post('/v1/orders/:id/receipt', async (req) => {
     const id = Uuid.parse((req.params as { id: string }).id);
@@ -366,8 +385,9 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
         table: label ? (/^\d+$/.test(label) ? `Table ${label}` : label) : order.order_type === 'bar' ? 'Bar' : 'Takeaway',
         orderRef: `#${String(id).slice(0, 8).toUpperCase()}`,
         lines: order.lines.filter((l) => l.status === 'active').map((l) => ({
-          qty: l.qty as number, name: l.name as string, total_pence: l.line_total_pence as number,
+          qty: l.qty as number, name: l.name as string, total_pence: l.line_total_pence as number, net_pence: l.net_pence as number,
           vat_code: codeOf.get(l.id as string)!.vat_code, vat_rate_bp: codeOf.get(l.id as string)!.vat_rate_bp })),
+        discounts: discountLines(order),
         itemsPence: order.items_pence as number, servicePence: order.service_pence as number, serviceBp: order.service_charge_bp as number,
         totalPence: order.due_pence as number,
         payments: order.payments.map((p) => ({ tender: p.tender as string, amount_pence: p.amount_pence as number, change_pence: p.change_pence as number })),

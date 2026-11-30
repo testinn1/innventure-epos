@@ -2,12 +2,14 @@ import { useCallback, useEffect, useState } from 'react';
 import { adminCall, AdminError, type Me, type Site } from './api';
 import { Activity, Devices, Managers, Printers, Staff } from './Pages';
 import { Reports, Sites } from './Sites';
+import { Discounts } from './Discounts';
 import { ImportPage, Products } from './Products';
 import './admin.css';
 
-type Page = 'products' | 'import' | 'staff' | 'devices' | 'printers' | 'sites' | 'reports' | 'managers' | 'activity';
+type Page = 'products' | 'discounts' | 'import' | 'staff' | 'devices' | 'printers' | 'sites' | 'reports' | 'managers' | 'activity';
 const PAGES: { id: Page; label: string; adminOnly?: boolean }[] = [
   { id: 'products', label: 'Products & prices' },
+  { id: 'discounts', label: 'Discounts' },
   { id: 'import', label: 'Import from Tevalis' },
   { id: 'staff', label: 'Staff' },
   { id: 'devices', label: 'Tills & screens' },
@@ -67,6 +69,7 @@ export function Admin() {
           {page === 'staff' && <Staff {...props} />}
           {page === 'devices' && <Devices {...props} />}
           {page === 'printers' && <Printers {...props} />}
+          {page === 'discounts' && <Discounts {...props} />}
           {page === 'reports' && <Reports {...props} />}
           {page === 'sites' && <Sites {...props} onSaved={refresh} />}
           {page === 'managers' && me.role === 'admin' && <Managers {...props} />}

@@ -193,3 +193,12 @@ button.row.service { width: 100%; background: transparent; border: 0; padding: 0
 .recent-bill .row, .pay-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .dialog.refund { width: min(680px, 94vw); display: flex; flex-direction: column; gap: 12px; }
 .card-prompt { font-size: 18px; }
+
+/* Discounts */
+.dialog.discount { width: min(680px, 94vw); display: flex; flex-direction: column; gap: 12px; }
+.discount-rules { display: flex; flex-direction: column; gap: 6px; max-height: 56vh; overflow: auto; }
+.discount-rule { display: flex; justify-content: space-between; align-items: center; gap: 12px; text-align: left; padding: 14px;
+  border-radius: 10px; border: 1px solid rgba(127,127,127,.25); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.discount-rule:hover { background: rgba(127,127,127,.12); }
+.discount-row { display: flex; justify-content: space-between; width: 100%; background: none; border: 0; color: #4ade80; font: inherit; padding: 2px 0; cursor: pointer; text-align: left; }
+.text-input { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid rgba(127,127,127,.35); background: rgba(127,127,127,.08); color: inherit; font: inherit; }

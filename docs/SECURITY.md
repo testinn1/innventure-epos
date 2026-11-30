@@ -24,6 +24,7 @@ wherever possible, so it still holds if the API itself is compromised. Every one
 | Pocket a card tip as takings, or the reverse | Tips added on the machine are read from Dojo's total and stored apart from the bill; the X and Z reads show them separately. | `payment.gratuity_pence` |
 | Lose a card payment because a till was closed mid-payment | The server checks unfinished card payments with Dojo itself every 15 seconds. | `card_attempts_to_check`, `src/routes/cards.ts` |
 | Refund money that was never paid, or refund twice | Refunds only on closed bills, never more than is left on that payment, always approved by a manager's own PIN, card refunds go back to the same card through Dojo, and refunds can never be edited or deleted. Failed card refunds are kept but do not count. Cash refunds reduce the cash expected on the Z read. | `refund_before`, `journal_refund`, `trading_totals` |
+| Give friends or yourself free food or drink | Discounts only come from rules a manager sets in the back office; the till cannot set the amount (open ones are capped). The database checks the giver, or the approver's own PIN, has the rule's role, needs a note where set (e.g. whose staff meal), refuses your own PIN as approver, and journals every discount and removal. Discounts cannot be edited or deleted, only removed by someone with the same authority, and show by name on X and Z reads. | `order_discount_before`, `journal_discount`, `discount_rule_guard` |
 | Point a till at someone else's card machine | Only managers can link a machine, only machines on Innventure's Dojo account are accepted, and every change is journaled. | `device_admin_update`, `journal_device` |
 | Change a closed bill | Closed orders, their lines and payments are frozen. | triggers |
 | Quietly drop the service charge | Service charge is set from the site when a table bill opens. It can only be removed, never edited or raised, and removal needs a reason and supervisor approval, journaled with both names. | `guest_order_before_update` |
@@ -121,7 +122,6 @@ an append-only journal.
 1. Dojo: final check against Dojo's sandbox with Innventure's test keys; Dojo webhook as a
    second backstop; daily reconciliation of Dojo settlements against card payments and refunds.
 2. Off-database copy of daily journal hashes (above).
-3. Discounts, comps and staff meals, each with approval rules and limits per role.
 4. Cash-up: expected versus counted cash per drawer, with variances journaled.
 5. Reports that surface patterns: voids, no-sales and discounts by staff member and shift.
 6. Session revocation list (to end a session before it expires, e.g. on clock-out).

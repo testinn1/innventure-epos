@@ -394,6 +394,54 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
     });
   });
 
+  // Discount rules: what tills may give, how much, and who may give it.
+  const RuleBody = z.object({
+    name: z.string().trim().min(2).max(40),
+    kind: z.enum(['percent', 'amount', 'comp']),
+    scope: z.enum(['line', 'bill']),
+    percentBp: z.number().int().min(1).max(10000).nullable(),
+    open: z.boolean(),
+    maxBp: z.number().int().min(1).max(10000).nullable(),
+    maxPence: z.number().int().min(1).max(100000).nullable(),
+    minRole: z.enum(['team', 'supervisor', 'manager']),
+    needsNote: z.boolean(),
+    active: z.boolean(),
+  }).strict();
+
+  app.get('/v1/admin/discounts', async (req) => asAdmin(req, async (c) => ({
+    rules: (await c.query(`select id, code, name, kind, scope, percent_bp, open, max_bp, max_pence, min_role, needs_note, active, sort
+                             from discount_rule order by sort, name`)).rows,
+  })));
+
+  app.post('/v1/admin/discounts', async (req) => {
+    const b = RuleBody.parse(req.body);
+    return asAdmin(req, async (c) => {
+      const code = b.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 14) + '_' + Math.random().toString(36).slice(2, 6).toUpperCase();
+      const r = await c.query(
+        `insert into discount_rule (code, name, kind, scope, percent_bp, open, max_bp, max_pence, min_role, needs_note, active, sort)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, (select coalesce(max(sort), 0) + 10 from discount_rule)) returning id`,
+        [code.replace(/^_/, 'D'), b.name, b.kind, b.kind === 'comp' ? 'line' : b.scope, b.kind === 'percent' && !b.open ? b.percentBp : null,
+         b.kind === 'amount' || (b.kind === 'percent' && b.open), b.kind === 'percent' && b.open ? b.maxBp : null, b.kind === 'amount' ? b.maxPence : null,
+         b.minRole, b.needsNote, b.active]);
+      return { id: r.rows[0].id };
+    });
+  });
+
+  app.post('/v1/admin/discounts/:id', async (req) => {
+    const id = z.coerce.number().int().min(1).parse((req.params as { id: string }).id);
+    const b = RuleBody.omit({ kind: true, scope: true }).parse(req.body);
+    return asAdmin(req, async (c) => {
+      const cur = (await c.query<{ kind: string }>(`select kind from discount_rule where id = $1`, [id])).rows[0];
+      if (!cur) throw new HttpError(404, 'not_found', 'Discount not found');
+      await c.query(
+        `update discount_rule set name = $2, percent_bp = $3, open = $4, max_bp = $5, max_pence = $6, min_role = $7, needs_note = $8, active = $9
+          where id = $1`,
+        [id, b.name, cur.kind === 'percent' && !b.open ? b.percentBp : null, cur.kind === 'amount' || (cur.kind === 'percent' && b.open),
+         cur.kind === 'percent' && b.open ? b.maxBp : null, cur.kind === 'amount' ? b.maxPence : null, b.minRole, b.needsNote, b.active]);
+      return { ok: true };
+    });
+  });
+
   // Card machines on Innventure's Dojo account, for linking to tills.
   app.get('/v1/admin/dojo/terminals', async (req) => asAdmin(req, async () => {
     if (!dojo) return { connected: false, terminals: [] };
