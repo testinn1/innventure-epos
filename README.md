@@ -6,6 +6,7 @@ products and site prices, tills, orders, voids, payments and the audit journal.
 Spec: https://claude.ai/artifact/VJ2bL8BYAuud7axMqthRMg
 Mockups: https://claude.ai/artifact/XR9ckokWqkfYP8BZuoRgUb
 Security and fraud controls: [docs/SECURITY.md](docs/SECURITY.md)
+Deploying on Railway: [docs/DEPLOY.md](docs/DEPLOY.md)
 
 ## What works so far
 

@@ -71,7 +71,15 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { cards?: CardV
   const auth = makeAuth(cfg, pool);
   const cards = deps.cards ?? makeCardVerifier(cfg);
 
-  app.get('/health', async () => ({ ok: true }));
+  // Railway checks this before switching traffic to a new deploy.
+  app.get('/health', { config: { rateLimit: false } }, async (_req, reply) => {
+    try {
+      await pool.query('select 1');
+      return { ok: true };
+    } catch {
+      return reply.status(503).send({ ok: false });
+    }
+  });
   await app.register(authRoutes, { cfg, pool, auth });
   await app.register(orderRoutes, { pool, auth, cards });
   await app.register(kitchenRoutes, { pool, auth });

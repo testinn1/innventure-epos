@@ -1,0 +1,48 @@
+# Deploying on Railway
+
+One Railway project, **Innventure EPOS**, region **EU West (Amsterdam)** so data stays in
+Europe, with two services:
+
+| Service | What |
+|---|---|
+| `Postgres` | Railway's PostgreSQL. No public network access (remove its TCP proxy). Backups on. |
+| `epos-api` | This repository, `main` branch. Builds the till app, runs migrations, serves everything. |
+
+`railway.json` in the repo sets the build, pre-deploy, start and health check.
+
+## Variables on `epos-api`
+
+| Variable | Value |
+|---|---|
+| `NODE_ENV` | `production` |
+| `DATABASE_OWNER_URL` | `${{Postgres.DATABASE_URL}}` (used only by the pre-deploy step; the API removes it at start) |
+| `EPOS_APP_DB_PASSWORD` | 48 random hex characters |
+| `DATABASE_URL` | `postgresql://epos_app:${{EPOS_APP_DB_PASSWORD}}@${{Postgres.PGHOST}}:${{Postgres.PGPORT}}/${{Postgres.PGDATABASE}}` |
+| `SESSION_SIGNING_KEY` | 48 random bytes, base64 |
+| `PIN_PEPPER` | 48 random bytes, base64 (changing it invalidates every PIN) |
+| `DEVICE_TOKEN_PEPPER` | 48 random bytes, base64 (changing it un-enrols every device) |
+
+Generate: `node -e "console.log(require('crypto').randomBytes(48).toString('base64'))"`.
+Mark them all as sealed in Railway so they cannot be read back from the dashboard, and keep a
+copy of the two peppers in Innventure's password manager: losing them means re-issuing
+every PIN and re-enrolling every device.
+
+## What happens on each deploy
+
+1. Build: `npm run build` (the till app). Fails if it does not compile.
+2. Pre-deploy: `npm run predeploy`, as the database owner. Applies new migrations (a changed
+   migration stops the deploy), adds the nine sites and VAT codes if missing, and sets the
+   restricted `epos_app` role's password.
+3. Start: `npm start`, as `epos_app`. Railway waits for `/health` (which checks the database)
+   before sending traffic, and keeps the old version running until then. A failed deploy
+   never replaces a working one.
+
+## Admin tasks in production
+
+Run them inside the service so the owner address never leaves Railway:
+`railway ssh --service epos-api` then e.g. `npm run admin -- staff:create "Sam Smith" RUSTY team`.
+
+## Domain
+
+Add a custom domain such as `epos.innventure.co.uk` to `epos-api` (CNAME at the DNS
+provider). Tills, kitchen screens and the hub use that address. HTTPS is automatic.
