@@ -19,10 +19,10 @@ export async function authRoutes(app: FastifyInstance, opts: { cfg: Config; pool
     const { code } = EnrolBody.parse(req.body);
     const token = randomToken();
     const device = await withTx(pool, null, async (c) => {
-      const { rows } = await c.query<{ id: string; site_id: number; name: string }>(
+      const { rows } = await c.query<{ id: string; site_id: number; name: string; kind: string; station: string | null }>(
         `update device set token_hash = $2, enrolled_at = now(), enrol_code_hash = null, enrol_expires_at = null
           where enrol_code_hash = $1 and enrol_expires_at > now() and revoked_at is null and enrolled_at is null
-          returning id, site_id, name`,
+          returning id, site_id, name, kind, station`,
         [keyedHash(cfg.DEVICE_TOKEN_PEPPER, `enrol:${code}`), keyedHash(cfg.DEVICE_TOKEN_PEPPER, token)],
       );
       const d = rows[0];
@@ -32,7 +32,7 @@ export async function authRoutes(app: FastifyInstance, opts: { cfg: Config; pool
       return d;
     });
     // The secret is shown once and is never stored in readable form.
-    return { deviceId: device.id, siteId: device.site_id, name: device.name, deviceToken: token };
+    return { deviceId: device.id, siteId: device.site_id, name: device.name, kind: device.kind, station: device.station, deviceToken: token };
   });
 
   app.post('/v1/auth/pin', {
@@ -40,6 +40,7 @@ export async function authRoutes(app: FastifyInstance, opts: { cfg: Config; pool
     config: { rateLimit: { max: 10 * cfg.RATE_LIMIT_SCALE, timeWindow: '1 minute' } },
   }, async (req) => {
     const device = req.device!;
+    if (device.kind !== 'till') throw new HttpError(403, 'not_a_till', 'Nobody signs in on a kitchen screen');
     const { pin } = PinBody.parse(req.body);
     const ctx = { siteId: device.siteId, deviceId: device.id };
 

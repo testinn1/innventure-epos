@@ -54,4 +54,15 @@ export async function till(site: string, role = 'team') {
   return { dev, person, session, call };
 }
 
+/** A kitchen (or bar) screen at a site, with a helper to call the API as it. */
+export async function screen(site: string, station: 'kitchen' | 'bar' = 'kitchen') {
+  const a = await getApp();
+  const { code, deviceId } = await createDevice(owner as unknown as pg.ClientBase, cfg.DEVICE_TOKEN_PEPPER, site, `Pass ${randomUUID().slice(0, 4)}`, station);
+  const res = await a.inject({ method: 'POST', url: '/v1/devices/enrol', payload: { code } });
+  const token = res.json().deviceToken as string;
+  const call = (method: 'GET' | 'POST', url: string, payload?: object) =>
+    a.inject({ method, url, ...(payload ? { payload } : {}), headers: { 'x-device-token': token } });
+  return { id: deviceId, token, call };
+}
+
 export const key = () => randomUUID();

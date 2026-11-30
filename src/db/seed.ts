@@ -44,9 +44,9 @@ export async function seed(ownerUrl: string, opts: { products: boolean }) {
       const sites = new Map((await c.query<{ id: number; code: string }>('select id, code from site')).rows.map((r) => [r.code, r.id]));
       for (const [plu, name, pence, course, overrides] of PRODUCTS) {
         const { rows } = await c.query<{ id: string }>(
-          `insert into product (plu, name, vat_code_id, default_course, master_price_pence)
-           values ($1,$2,1,$3,$4) on conflict (plu) do update set plu = excluded.plu returning id`,
-          [plu, name, course, pence]);
+          `insert into product (plu, name, vat_code_id, default_course, master_price_pence, station)
+           values ($1,$2,1,$3,$4,$5) on conflict (plu) do update set plu = excluded.plu returning id`,
+          [plu, name, course, pence, course === 'drinks' ? 'bar' : 'kitchen']);
         for (const [code, siteId] of sites) {
           await c.query(`insert into site_product (site_id, product_id, price_pence) values ($1,$2,$3) on conflict do nothing`,
             [siteId, rows[0]!.id, overrides[code] ?? null]);

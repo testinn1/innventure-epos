@@ -20,7 +20,12 @@ Security and fraud controls: [docs/SECURITY.md](docs/SECURITY.md)
 - Item notes from quick picks or typed, locked once sent; items move course until called
 - 10% service charge on table bills (exempt items excluded); removal needs a reason and a
   supervisor, and is journaled; money taken can never exceed the bill
-- 29 tests that try to cheat the system, run against a real Postgres
+- Kitchen and bar screens (`npm run admin -- screen:create RUSTY "Pass" kitchen`): called
+  courses as tickets with course breaks, held courses greyed, ticket age turning amber at 8
+  and red at 12 minutes, voids after sending struck through, running "cook now" and "coming
+  up" totals, Done to clear a course. Products go to the kitchen or the bar by station.
+  Screens refresh every 3 seconds and cannot sign anyone in or take orders or money.
+- 35 tests that try to cheat the system, run against a real Postgres
 - The till app (`till/`): set-up code, PIN pad, open bills, product tabs by course, basket
   grouped by course, void with supervisor PIN, no-sale, cash with change, part payments,
   automatic sign-out after 90 seconds idle. Served by the API from the same address under a
@@ -73,5 +78,7 @@ Postgres is not on the local socket in `/tmp`.
 | POST | `/v1/orders/:id/close` | signed in |
 | POST | `/v1/drawer/no-sale` | supervisor, or team with approver PIN |
 | GET | `/v1/journal/verify` | manager |
+| GET | `/v1/kitchen` | kitchen or bar screen |
+| POST | `/v1/kitchen/bump` | kitchen or bar screen |
 
 Tills send `x-device-token` on every call and `Authorization: Bearer <session>` once signed in.

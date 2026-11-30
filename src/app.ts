@@ -12,6 +12,7 @@ import type { Config } from './config.js';
 import { toHttp } from './lib/errors.js';
 import { makeCardVerifier, type CardVerifier } from './payments.js';
 import { authRoutes } from './routes/auth.js';
+import { kitchenRoutes } from './routes/kitchen.js';
 import { orderRoutes } from './routes/orders.js';
 
 export async function buildApp(cfg: Config, pool: pg.Pool, deps: { cards?: CardVerifier } = {}) {
@@ -72,5 +73,6 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { cards?: CardV
   app.get('/health', async () => ({ ok: true }));
   await app.register(authRoutes, { cfg, pool, auth });
   await app.register(orderRoutes, { pool, auth, cards });
+  await app.register(kitchenRoutes, { pool, auth });
   return app;
 }

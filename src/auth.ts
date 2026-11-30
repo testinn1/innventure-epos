@@ -6,7 +6,7 @@ import { HttpError } from './lib/errors.js';
 import { keyedHash, PIN_PATTERN } from './lib/secrets.js';
 
 export type Role = 'team' | 'supervisor' | 'manager' | 'admin';
-export interface DeviceIdentity { id: string; siteId: number; name: string }
+export interface DeviceIdentity { id: string; siteId: number; name: string; kind: 'till' | 'kitchen'; station: 'kitchen' | 'bar' | null }
 export interface StaffIdentity { id: number; name: string; role: Role; sessionId: string }
 
 declare module 'fastify' {
@@ -31,20 +31,22 @@ export function makeAuth(cfg: Config, pool: pg.Pool) {
       throw new HttpError(401, 'device_unknown', 'This device is not enrolled');
     }
     const hash = keyedHash(cfg.DEVICE_TOKEN_PEPPER, token);
-    const { rows } = await pool.query<{ id: string; site_id: number; name: string }>(
-      `select d.id, d.site_id, d.name from device d join site s on s.id = d.site_id
+    const { rows } = await pool.query<{ id: string; site_id: number; name: string; kind: 'till' | 'kitchen'; station: 'kitchen' | 'bar' | null }>(
+      `select d.id, d.site_id, d.name, d.kind, d.station from device d join site s on s.id = d.site_id
         where d.token_hash = $1 and d.enrolled_at is not null and d.revoked_at is null and s.active`,
       [hash],
     );
     const d = rows[0];
     if (!d) throw new HttpError(401, 'device_unknown', 'This device is not enrolled');
-    req.device = { id: d.id, siteId: d.site_id, name: d.name };
+    req.device = { id: d.id, siteId: d.site_id, name: d.name, kind: d.kind, station: d.station };
     return req.device;
   }
 
   /** A signed-in staff member, on the same device their session was issued to, still active at this site. */
   async function requireStaff(req: FastifyRequest): Promise<StaffIdentity> {
     const device = req.device ?? (await requireDevice(req));
+    // Kitchen screens never have anyone signed in, so they can never take orders or money.
+    if (device.kind !== 'till') throw new HttpError(403, 'not_a_till', 'This screen cannot take orders');
     const header = req.headers.authorization;
     if (!header?.startsWith('Bearer ')) throw new HttpError(401, 'signed_out', 'Sign in with your PIN');
     let payload;
@@ -94,10 +96,17 @@ export function makeAuth(cfg: Config, pool: pg.Pool) {
       .sign(signingKey);
   }
 
+  async function requireKitchen(req: FastifyRequest): Promise<DeviceIdentity> {
+    const device = await requireDevice(req);
+    if (device.kind !== 'kitchen') throw new HttpError(403, 'not_a_kitchen_screen', 'This is not a kitchen screen');
+    return device;
+  }
+
+  const kitchenHook = async (req: FastifyRequest, _reply: FastifyReply) => { await requireKitchen(req); };
   const deviceHook = async (req: FastifyRequest, _reply: FastifyReply) => { await requireDevice(req); };
   const staffHook = async (req: FastifyRequest, _reply: FastifyReply) => { await requireStaff(req); };
 
-  return { requireDevice, requireStaff, staffByPin, issueSession, deviceHook, staffHook };
+  return { requireDevice, requireStaff, staffByPin, issueSession, deviceHook, staffHook, kitchenHook };
 }
 
 export type Auth = ReturnType<typeof makeAuth>;

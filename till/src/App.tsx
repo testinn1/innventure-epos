@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, forgetDevice, savedDevice, setSession, type Me } from './api';
 import { PinPad } from './PinPad';
+import { Kitchen } from './Kitchen';
 import { Till } from './Till';
 
 const IDLE_SIGN_OUT_MS = 90_000;
@@ -47,6 +48,8 @@ export function App() {
   };
 
   if (!enrolled) return <Enrol onDone={() => setEnrolled(true)} />;
+  // Kitchen and bar screens show orders only; nobody signs in on them.
+  if (savedDevice()?.kind === 'kitchen') return <Kitchen onUnknown={() => { forgetDevice(); setEnrolled(false); }} />;
   if (!me) {
     return (
       <div className="screen centre">

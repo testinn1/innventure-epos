@@ -117,3 +117,32 @@ button.row.service { width: 100%; background: transparent; border: 0; padding: 0
 .chip.on { background: var(--text); color: var(--bg); border-color: var(--text); }
 .chip:disabled.on { opacity: 1; }
 .btn.danger { color: #FFB4A8; border-color: #5A2E28; }
+
+/* Kitchen screen */
+.kds { height: 100%; display: grid; grid-template-columns: 1fr 280px; grid-template-rows: 56px 1fr; }
+.kclock { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.offline { background: #3A2320; border: 1px solid var(--danger); color: #FFD9D3; padding: 6px 12px; border-radius: 8px; font-weight: 600; }
+.ktickets { padding: 14px; display: flex; flex-wrap: wrap; align-content: flex-start; gap: 12px; overflow: auto; }
+.ticket { width: 240px; background: var(--panel); border: 1px solid var(--line); border-top: 6px solid #4A505C; border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.ticket.amber { border-top-color: var(--accent); }
+.ticket.red { border-top-color: var(--danger); }
+.thead { display: flex; justify-content: space-between; align-items: baseline; }
+.ttable { font-size: 20px; font-weight: 700; }
+.tage { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.ticket.amber .tage { color: var(--accent); }
+.ticket.red .tage { color: var(--danger); }
+.tcourse { border-top: 1px dashed var(--line); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.tcourse.held { opacity: 0.5; }
+.tcourse-head { display: flex; justify-content: space-between; font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent); }
+.held-tag { color: var(--muted); }
+.titem { display: grid; grid-template-columns: 26px 1fr; gap: 6px; font-size: 16px; font-weight: 600; }
+.tqty { font-weight: 800; }
+.tnote { display: block; font-size: 13px; font-weight: 700; color: var(--accent); text-transform: uppercase; }
+.titem.void { color: var(--danger); text-decoration: line-through; }
+.void-tag { margin-left: 6px; font-size: 11px; font-weight: 800; text-decoration: none; display: inline-block; }
+.btn.bump { height: 44px; margin-top: 4px; background: #1F3326; border-color: #2E5A3C; color: #BDEACB; }
+.ktotals { border-left: 1px solid var(--line); background: var(--panel); padding: 14px; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+.side-head.coming { margin-top: 18px; }
+.ktotal { display: grid; grid-template-columns: 40px 1fr; font-size: 17px; font-weight: 600; padding: 4px 0; }
+.kq { font-size: 22px; font-weight: 800; color: var(--accent); }
+.ktotal.muted .kq { color: var(--muted); }

@@ -1,7 +1,7 @@
 // Talks to the EPOS server. The device secret and the staff session are the only things kept.
 const DEVICE_KEY = 'epos.device';
 
-export interface Device { deviceId: string; siteId: number; name: string; deviceToken: string }
+export interface Device { deviceId: string; siteId: number; name: string; deviceToken: string; kind?: 'till' | 'kitchen'; station?: 'kitchen' | 'bar' | null }
 export interface Me { staff: { id: number; name: string; role: Role }; device: { name: string }; site: { code: string; name: string } }
 export type Role = 'team' | 'supervisor' | 'manager' | 'admin';
 export type Course = 'none' | 'drinks' | 'small' | 'large' | 'dessert';
@@ -20,6 +20,14 @@ export interface Order {
 }
 export type FoodCourse = 'small' | 'large' | 'dessert';
 export interface OrderSummary { id: string; order_type: Order['order_type']; table_label: string | null; due_pence: number; paid_pence: number }
+
+export interface KitchenItem { id: string; qty: number; name: string; note: string | null; voided: boolean }
+export interface KitchenCourse { course: Course; calledAt: string | null; items: KitchenItem[] }
+export interface Ticket { orderId: string; table: string; server: string; sentAt: string; courses: KitchenCourse[] }
+export interface KitchenFeed {
+  station: 'kitchen' | 'bar'; now: string; tickets: Ticket[];
+  cookNow: { name: string; qty: number }[]; comingUp: { name: string; qty: number }[];
+}
 
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
@@ -100,11 +108,16 @@ export const api = {
   away: (orderId: string, course?: FoodCourse) => call<Order>('POST', `/v1/orders/${orderId}/away`, course ? { course } : {}),
   removeService: (orderId: string, reason: string, approverPin?: string) =>
     call<Order>('POST', `/v1/orders/${orderId}/service-charge/remove`, { reason, ...(approverPin ? { approverPin } : {}) }),
+  kitchen: () => call<KitchenFeed>('GET', '/v1/kitchen'),
+  bump: (orderId: string, course: Course) => call<{ done: number }>('POST', '/v1/kitchen/bump', { orderId, course }),
   close: (orderId: string) => call<Order>('POST', `/v1/orders/${orderId}/close`),
   noSale: (reason: string, approverPin?: string) =>
     call<{ open: boolean }>('POST', '/v1/drawer/no-sale', { reason, ...(approverPin ? { approverPin } : {}) }),
 };
 
+/** "Table 12" for numbered tables; other labels ("Garden 2") as typed. */
+export const tableName = (label: string | null, type: string) =>
+  label ? (/^\d+$/.test(label) ? `Table ${label}` : label) : type === 'bar' ? 'Bar sale' : 'Takeaway';
 export const money = (pence: number) => `£${(pence / 100).toFixed(2)}`;
 export const COURSES: { id: Course; label: string }[] = [
   { id: 'drinks', label: 'Drinks' },

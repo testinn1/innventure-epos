@@ -1,5 +1,6 @@
 // Admin tasks run from a trusted machine with the owner database URL, not over the API.
 //   npm run admin -- device:create RUSTY "Bar till 1"
+//   npm run admin -- screen:create RUSTY "Pass screen" kitchen      (kitchen or bar)
 //   npm run admin -- staff:create "Sam Smith" RUSTY team
 //   npm run admin -- device:revoke <device-id>
 import { randomInt } from 'node:crypto';
@@ -14,12 +15,13 @@ function need(name: string): string {
   return v;
 }
 
-export async function createDevice(c: pg.ClientBase, devicePepper: string, siteCode: string, name: string) {
+export async function createDevice(c: pg.ClientBase, devicePepper: string, siteCode: string, name: string,
+  station: 'kitchen' | 'bar' | null = null) {
   const code = enrolmentCode();
   const { rows } = await c.query<{ id: string }>(
-    `insert into device (site_id, name, enrol_code_hash, enrol_expires_at)
-     select id, $2, $3, now() + interval '15 minutes' from site where code = $1 and active returning id`,
-    [siteCode, name, keyedHash(devicePepper, `enrol:${code}`)]);
+    `insert into device (site_id, name, enrol_code_hash, enrol_expires_at, kind, station)
+     select id, $2, $3, now() + interval '15 minutes', $4, $5 from site where code = $1 and active returning id`,
+    [siteCode, name, keyedHash(devicePepper, `enrol:${code}`), station ? 'kitchen' : 'till', station]);
   if (!rows[0]) throw new Error(`No active site ${siteCode}`);
   return { deviceId: rows[0].id, code };
 }
@@ -52,6 +54,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     if (cmd === 'device:create' && args.length === 2) {
       const r = await createDevice(c, need('DEVICE_TOKEN_PEPPER'), args[0]!, args[1]!);
       console.log(`Device ${r.deviceId}\nEnrolment code (valid 15 minutes, once): ${r.code}`);
+    } else if (cmd === 'screen:create' && args.length === 3 && ['kitchen', 'bar'].includes(args[2]!)) {
+      const r = await createDevice(c, need('DEVICE_TOKEN_PEPPER'), args[0]!, args[1]!, args[2] as 'kitchen' | 'bar');
+      console.log(`Screen ${r.deviceId}\nEnrolment code (valid 15 minutes, once): ${r.code}`);
     } else if (cmd === 'device:revoke' && args.length === 1) {
       const r = await c.query(`update device set revoked_at = now() where id = $1 and revoked_at is null`, [args[0]]);
       console.log(r.rowCount ? 'Revoked' : 'No such active device');
@@ -59,7 +64,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       const r = await createStaff(c, need('PIN_PEPPER'), args[0]!, args[1]!, args[2]!);
       console.log(`Staff ${r.staffId}\nPIN (tell them in person, shown once): ${r.pin}`);
     } else {
-      console.log('Usage: device:create <SITE> <name> | device:revoke <id> | staff:create <name> <SITE> <role>');
+      console.log('Usage: device:create <SITE> <name> | screen:create <SITE> <name> kitchen|bar | device:revoke <id> | staff:create <name> <SITE> <role>');
       process.exitCode = 1;
     }
   } finally {

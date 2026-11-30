@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  api, canApprove, COURSES, courseLabel, money, QUICK_NOTES,
+  api, canApprove, COURSES, courseLabel, money, QUICK_NOTES, tableName,
   type Course, type FoodCourse, type Line, type Me, type MenuItem, type Order, type OrderSummary,
 } from './api';
 import { PinPad } from './PinPad';
@@ -93,7 +93,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         <div className="order-list">
           {orders.map((o) => (
             <button key={o.id} className={`order-chip ${order?.id === o.id ? 'on' : ''}`} onClick={() => pick(o.id)}>
-              <span>{o.table_label ? `Table ${o.table_label}` : o.order_type === 'bar' ? 'Bar' : 'Takeaway'}</span>
+              <span>{tableName(o.table_label, o.order_type)}</span>
               <span className="muted">{money(o.due_pence - o.paid_pence)}</span>
             </button>
           ))}
@@ -241,7 +241,7 @@ function Basket({ order, onLine, onPark }: { order: Order; onLine: (l: Line) => 
   return (
     <div className="lines">
       <div className="basket-head">
-        <span>{order.table_label ? `Table ${order.table_label}` : order.order_type === 'bar' ? 'Bar sale' : 'Takeaway'}</span>
+        <span>{tableName(order.table_label, order.order_type)}</span>
         <button className="btn ghost small-btn" onClick={onPark}>Park</button>
       </div>
       {groups.map((g) => (

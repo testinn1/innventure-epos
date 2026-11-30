@@ -22,6 +22,8 @@ wherever possible, so it still holds if the API itself is compromised. Every one
 | Quietly drop the service charge | Service charge is set from the site when a table bill opens. It can only be removed, never edited or raised, and removal needs a reason and supervisor approval, journaled with both names. | `guest_order_before_update` |
 | Void or remove service after the guest paid, and pocket the difference | Money taken can never be more than the bill; any change that would cause it is refused. | `order_paid_not_above_due` |
 | Change what the kitchen was told | Send and call-away times are set by the database and only move forward. Notes lock once sent; a course cannot move once called. | `order_line_before_update` |
+| Use a kitchen screen to ring things in or take money | Kitchen and bar screens are a separate kind of device. Nobody can sign in on them; they can only read their site's tickets and mark food done. | `requireStaff`, `kitchenRoutes` |
+| Mark food done to hide or alter it | "Done" is set once by the database, only on called items, and cannot carry any other change or be undone. | `order_line_before_update` |
 | Ring things in under someone else's name | Who did it is taken from the signed-in session, not from what the till sends. | `app_staff()`, `app_device()` |
 | Quietly change a price in the back office | Every product and site price change is journaled with old and new price. | `journal_price` trigger |
 | Cover tracks by editing history | See the journal, below. | |
