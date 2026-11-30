@@ -2,7 +2,7 @@
 // cannot be faked, skipped round or changed.
 import { afterAll, describe, expect, it } from 'vitest';
 import { addPrinter } from '../src/admin.js';
-import { toText } from '../src/print/escpos.js';
+import { Doc, toText } from '../src/print/escpos.js';
 import { vatSummary } from '../src/print/tickets.js';
 import { getApp, key, owner, pool, till } from './helpers.js';
 
@@ -49,6 +49,36 @@ describe('VAT', () => {
     expect(s[0]).toMatchObject({ rate_bp: 2000, gross: 2740, vat: 457, net: 2283 }); // 2740 / 6
     expect(s[1]).toMatchObject({ rate_bp: 500, gross: 795, vat: 38 });              // 795 / 21
     expect(s[2]).toMatchObject({ rate_bp: 0, gross: 300, vat: 0 });
+  });
+});
+
+describe('receipt logo', () => {
+  it('sends a 1-bit image with the ESC/POS raster command, centred, on thermal printers only', () => {
+    const bits = Buffer.alloc(4 * 3, 0xff); // 32 x 3 dots, all black
+    const thermal = new Doc(48, 'escpos').image(bits, 32, 3).build();
+    const header = Buffer.from([0x1b, 0x61, 0x01, 0x1d, 0x76, 0x30, 0x00, 4, 0, 3, 0]);
+    expect(thermal.includes(header)).toBe(true);
+    expect(thermal.includes(Buffer.concat([header, bits]))).toBe(true);
+    expect(toText(thermal)).toContain('[image 32x3]');
+    const impact = new Doc(40, 'escpos-impact').image(bits, 32, 3).build();
+    expect(impact.includes(Buffer.from([0x1d, 0x76, 0x30]))).toBe(false);
+  });
+
+  it('prints the site logo above the receipt heading', async () => {
+    const logo = Buffer.alloc(8 * 20, 0xaa);
+    await owner.query(`update site set logo_bitmap = $2, logo_width = 64, logo_height = 20 where code = $1`, [SITE, logo]);
+    const t = await till(SITE);
+    const o = await paidTable(t, [[COKE, 1]]);
+    await t.call('POST', `/v1/orders/${o.id}/receipt`);
+    const text = await lastPrint('receipt');
+    expect(text.indexOf('[image 64x20]')).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf('[image 64x20]')).toBeLessThan(text.indexOf('VAT No.'));
+    await owner.query(`update site set logo_bitmap = null, logo_width = null, logo_height = null where code = $1`, [SITE]);
+  });
+
+  it('the database only accepts a correctly shaped bitmap', async () => {
+    await expect(owner.query(`update site set logo_bitmap = '\\x00ff', logo_width = 12, logo_height = 1 where code = $1`, [SITE])).rejects.toThrow(/logo_shape/);
+    await expect(owner.query(`update site set logo_bitmap = '\\x00ff', logo_width = 8, logo_height = 1 where code = $1`, [SITE])).rejects.toThrow(/logo_shape/);
   });
 });
 

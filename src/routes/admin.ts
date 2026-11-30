@@ -134,7 +134,8 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
   // ------------------------------------------------------------ sites and products
 
   app.get('/v1/admin/sites', async (req) => asAdmin(req, async (c) => ({
-    sites: (await c.query(`select id, code, name, site_type, service_charge_bp, active, legal_name, address, phone, vat_number, receipt_footer
+    sites: (await c.query(`select id, code, name, site_type, service_charge_bp, active, legal_name, address, phone, vat_number, receipt_footer,
+                                  encode(logo_bitmap, 'base64') as logo, logo_width, logo_height
                              from site order by name`)).rows,
   })));
 
@@ -150,6 +151,26 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
     return asAdmin(req, async (c) => {
       await c.query(`update site set legal_name = $2, address = $3, phone = $4, vat_number = $5, receipt_footer = $6, service_charge_bp = $7 where code = $1`,
         [code, b.legalName, b.address, b.phone, b.vatNumber, b.receiptFooter, Math.round(b.serviceChargePercent * 100)]);
+      return { ok: true };
+    });
+  });
+
+  // The receipt logo, already turned into printer dots by the browser. Only its shape is
+  // checked here: a 1-bit bitmap, a whole number of bytes per row, within printer limits.
+  app.post('/v1/admin/sites/:code/logo', { bodyLimit: 100 * 1024 }, async (req) => {
+    const code = SiteCode.parse((req.params as { code: string }).code);
+    const b = z.union([
+      z.object({ remove: z.literal(true) }).strict(),
+      z.object({ width: z.number().int().min(8).max(576).multipleOf(8), height: z.number().int().min(1).max(400), bitmap: z.base64().max(40_000) }).strict(),
+    ]).parse(req.body);
+    return asAdmin(req, async (c) => {
+      if ('remove' in b) {
+        await c.query(`update site set logo_bitmap = null, logo_width = null, logo_height = null where code = $1`, [code]);
+        return { ok: true };
+      }
+      const bits = Buffer.from(b.bitmap, 'base64');
+      if (bits.length !== (b.width / 8) * b.height) throw new HttpError(400, 'bad_request', 'The logo data does not match its size');
+      await c.query(`update site set logo_bitmap = $2, logo_width = $3, logo_height = $4 where code = $1`, [code, bits, b.width, b.height]);
       return { ok: true };
     });
   });

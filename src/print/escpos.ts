@@ -77,6 +77,18 @@ export class Doc {
     if (left.length + right.length + 1 > width) return this.text(left, { width }).text(right.padStart(width), { width });
     return this.raw(...encode(left + ' '.repeat(space) + right), 0x0a);
   }
+  /**
+   * A 1-bit raster image (GS v 0), centred. Supported by Epson TM-T20/T88 and the compatible
+   * thermal printers; impact printers cannot print images, so it is left out on those.
+   */
+  image(bits: Buffer, width: number, height: number) {
+    if (this.language !== 'escpos') return this;
+    const bytesPerRow = width / 8;
+    if (!Number.isInteger(bytesPerRow) || bits.length !== bytesPerRow * height) return this;
+    this.align('centre').raw(GS, 0x76, 0x30, 0x00, bytesPerRow & 0xff, bytesPerRow >> 8, height & 0xff, height >> 8);
+    for (const b of bits) this.bytes.push(b);
+    return this.raw(0x0a).align('left');
+  }
   rule(ch = '-') { return this.raw(...encode(ch.repeat(this.columns)), 0x0a); }
   feed(n = 1) { return this.raw(ESC, 0x64, n); }
   /** Feed past the cutter and partial-cut. Impact printers without cutters ignore it. */
@@ -93,6 +105,11 @@ export function toText(buf: Buffer): string {
     if (b === ESC) {
       const n = buf[i + 1];
       i += n === 0x40 ? 1 : n === 0x64 || n === 0x45 || n === 0x61 || n === 0x74 || n === 0x72 ? 2 : 1;
+    } else if (b === GS && buf[i + 1] === 0x76 && buf[i + 2] === 0x30) {
+      const w = buf[i + 4]! | (buf[i + 5]! << 8);
+      const h = buf[i + 6]! | (buf[i + 7]! << 8);
+      out += `[image ${w * 8}x${h}]`;
+      i += 7 + w * h;
     } else if (b === GS) {
       i += 2;
     } else if (b === 0x0a) out += '\n';

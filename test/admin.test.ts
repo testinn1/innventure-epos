@@ -154,6 +154,21 @@ describe('what a manager can do', () => {
     expect((await post(`/v1/admin/printers/${ok.json().id}/test`, {}, adminCookie)).statusCode).toBe(200);
   });
 
+  it('saves and removes a receipt logo, checking its shape, and journals it', async () => {
+    const bits = Buffer.alloc((16 / 8) * 4, 0xf0).toString('base64');
+    expect((await post('/v1/admin/sites/RUSTY/logo', { width: 16, height: 4, bitmap: bits }, adminCookie)).statusCode).toBe(200);
+    expect((await post('/v1/admin/sites/RUSTY/logo', { width: 16, height: 5, bitmap: bits }, adminCookie)).statusCode).toBe(400);
+    expect((await post('/v1/admin/sites/RUSTY/logo', { width: 12, height: 4, bitmap: bits }, adminCookie)).statusCode).toBe(400);
+    const sites = (await get('/v1/admin/sites', adminCookie)).json().sites;
+    expect(sites.find((x: { code: string }) => x.code === 'RUSTY')).toMatchObject({ logo_width: 16, logo_height: 4 });
+    const j = await owner.query(`select data from journal where event = 'site.changed' order by seq desc limit 1`);
+    expect(j.rows[0].data).toMatchObject({ logo_changed: true, logo: '16x4', admin: expect.any(Number) });
+    expect((await post('/v1/admin/sites/RUSTY/logo', { remove: true }, adminCookie)).statusCode).toBe(200);
+    // Without a manager session the database refuses.
+    const app = await getApp();
+    expect((await app.inject({ method: 'POST', url: '/v1/admin/sites/RUSTY/logo', payload: { remove: true }, headers: H })).statusCode).toBe(401);
+  });
+
   it('only admins add managers', async () => {
     await post('/v1/admin/managers', { email: 'ellie@innventure.co.uk', name: 'Ellie', role: 'editor', password: 'first-password-ellie' }, adminCookie);
     const first = (await post('/v1/admin/login', { email: 'ellie@innventure.co.uk', password: 'first-password-ellie' })).json();

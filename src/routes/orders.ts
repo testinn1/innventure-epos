@@ -317,7 +317,8 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
   }
 
   async function siteDetails(c: pg.PoolClient) {
-    return (await c.query(`select name, legal_name, address, phone, vat_number, receipt_footer from site where id = app_site()`)).rows[0];
+    return (await c.query(`select name, legal_name, address, phone, vat_number, receipt_footer, logo_bitmap, logo_width, logo_height
+                             from site where id = app_site()`)).rows[0];
   }
 
   // Prints the bill (open) or the VAT receipt (closed) on the till's receipt printer.

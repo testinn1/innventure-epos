@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { adminCall, pounds, when, type Site } from './api';
+import { LogoEditor } from './Logo';
 import { Modal, type PageProps, SiteSelect, useAction, useLoad } from './shared';
 
 export function Sites({ sites, onSignedOut, onSaved }: PageProps & { onSaved: () => void }) {
@@ -9,10 +10,10 @@ export function Sites({ sites, onSignedOut, onSaved }: PageProps & { onSaved: ()
       <div className="bo-head"><h1>Sites &amp; receipts</h1></div>
       <p className="bo-muted">What prints on each site's receipts, and its table service charge. A VAT receipt needs the business name, address and VAT number.</p>
       <table className="bo-table">
-        <thead><tr><th>Site</th><th>Business name</th><th>Address</th><th>VAT number</th><th className="num">Service charge</th><th /></tr></thead>
+        <thead><tr><th>Site</th><th>Logo</th><th>Business name</th><th>Address</th><th>VAT number</th><th className="num">Service charge</th><th /></tr></thead>
         <tbody>{sites.map((s) => (
           <tr key={s.code}>
-            <td>{s.name}</td><td>{s.legal_name ?? <span className="bo-bad">Not set</span>}</td>
+            <td>{s.name}</td><td>{s.logo ? 'Yes' : <span className="bo-muted">None</span>}</td><td>{s.legal_name ?? <span className="bo-bad">Not set</span>}</td>
             <td>{s.address ?? <span className="bo-bad">Not set</span>}</td>
             <td className="mono">{s.vat_number ?? <span className="bo-bad">Not set</span>}</td>
             <td className="num">{s.service_charge_bp / 100}%</td>
@@ -20,12 +21,13 @@ export function Sites({ sites, onSignedOut, onSaved }: PageProps & { onSaved: ()
           </tr>
         ))}</tbody>
       </table>
-      {edit && <EditSite site={edit} sites={sites} onSignedOut={onSignedOut} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); onSaved(); }} />}
+      {edit && <EditSite site={sites.find((s) => s.code === edit.code) ?? edit} sites={sites} onSignedOut={onSignedOut} onClose={() => setEdit(null)}
+        onSaved={() => { setEdit(null); onSaved(); }} onLogo={onSaved} />}
     </section>
   );
 }
 
-function EditSite({ site, sites, onClose, onSaved, onSignedOut }: { site: Site; sites: Site[]; onClose: () => void; onSaved: () => void; onSignedOut: () => void }) {
+function EditSite({ site, sites, onClose, onSaved, onLogo, onSignedOut }: { site: Site; sites: Site[]; onClose: () => void; onSaved: () => void; onLogo: () => void; onSignedOut: () => void }) {
   const act = useAction(onSignedOut);
   const [v, setV] = useState({
     legalName: site.legal_name ?? '', address: site.address ?? '', phone: site.phone ?? '',
@@ -51,6 +53,7 @@ function EditSite({ site, sites, onClose, onSaved, onSignedOut }: { site: Site; 
         {act.error && <div className="bo-error">{act.error}</div>}
         <div className="bo-actions"><button className="bo-btn primary" disabled={act.busy}>Save</button></div>
       </form>
+      <LogoEditor site={site} onChanged={onLogo} onSignedOut={onSignedOut} />
     </Modal>
   );
 }

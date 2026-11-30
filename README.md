@@ -43,7 +43,10 @@ Deploying on Railway: [docs/DEPLOY.md](docs/DEPLOY.md)
   takings, payments, VAT, sales by course and category, voids, no-sales, service removed.
   Blind cash count with a reason for any difference; Z reads numbered per site, permanent,
   printed, and listed in the back office
-- 62 tests that try to cheat the system, run against a real Postgres
+- Receipt logo per site: upload a PNG or JPG in Sites & receipts; the browser turns it into
+  the printer's black-and-white dots (trimmed, sized, optional shading) with a preview of how
+  it prints, so the server never opens image files. Printed on thermal receipt printers
+- 66 tests that try to cheat the system, run against a real Postgres
 - The till app (`till/`): set-up code, PIN pad, open bills, product tabs by course, basket
   grouped by course, void with supervisor PIN, no-sale, cash with change, part payments,
   automatic sign-out after 90 seconds idle. Served by the API from the same address under a

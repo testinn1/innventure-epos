@@ -73,7 +73,10 @@ export function testTicket(info: TicketInfo, printerName: string): Buffer {
 const gbp = (p: number) => `${p < 0 ? '-' : ''}£${(Math.abs(p) / 100).toFixed(2)}`;
 const dateTime = (d: Date) => d.toLocaleString('en-GB', { timeZone: 'Europe/London', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
-export interface ReceiptSite { name: string; legal_name: string | null; address: string | null; phone: string | null; vat_number: string | null; receipt_footer: string | null }
+export interface ReceiptSite {
+  name: string; legal_name: string | null; address: string | null; phone: string | null; vat_number: string | null; receipt_footer: string | null;
+  logo_bitmap?: Buffer | null; logo_width?: number | null; logo_height?: number | null;
+}
 export interface ReceiptLine { qty: number; name: string; total_pence: number; vat_code: string; vat_rate_bp: number }
 export interface ReceiptData {
   site: ReceiptSite; table: string; server: string; at: Date; final: boolean; orderRef: string;
@@ -103,7 +106,11 @@ const rateLabel = (code: string, bp: number) => code === 'NA' ? 'No VAT' : `${(b
 export function receiptTicket(r: ReceiptData): Buffer {
   const d = new Doc(r.columns, r.language);
   const w = r.columns;
-  d.align('centre').bold(true).big(true).text(r.site.name, { width: Math.floor(w / 2) }).big(false).bold(false);
+  const logo = r.site.logo_bitmap && r.site.logo_width && r.site.logo_height && r.language === 'escpos';
+  if (logo) d.image(r.site.logo_bitmap!, r.site.logo_width!, r.site.logo_height!);
+  d.align('centre').bold(true);
+  if (logo) d.text(r.site.name); else d.big(true).text(r.site.name, { width: Math.floor(w / 2) }).big(false);
+  d.bold(false);
   if (r.site.legal_name && r.site.legal_name !== r.site.name) d.text(r.site.legal_name);
   if (r.site.address) d.text(r.site.address);
   if (r.site.phone) d.text(`Tel ${r.site.phone}`);

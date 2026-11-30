@@ -73,3 +73,9 @@
 .bo-stats .warn b { color: #B54708; }
 .bo-file { display: inline-flex !important; flex-direction: row !important; align-items: center; gap: 10px; border: 1px dashed #98A2B3; border-radius: 10px; padding: 14px 18px; cursor: pointer; font-weight: 600; }
 .bo-file input { display: none; }
+.bo-logo { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 4px; display: flex; flex-direction: column; gap: 8px; }
+.bo-receipt-paper { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 14px; text-align: center; box-shadow: inset 0 0 0 1px #F2F4F7; }
+.bo-receipt-paper canvas { image-rendering: pixelated; max-width: 100%; }
+.bo-logo-controls { display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap; }
+.bo-logo-controls label { margin: 0; }
+.bo-logo-controls input[type=range] { width: 160px; }
