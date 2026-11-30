@@ -145,6 +145,20 @@ describe('what a manager can do', () => {
     expect((await post(`/v1/admin/devices/${d.deviceId}/revoke`, {}, adminCookie)).statusCode).toBe(200);
   });
 
+  it('links only real Dojo card machines to tills, and journals it', async () => {
+    const t = (await get('/v1/admin/dojo/terminals', adminCookie)).json();
+    expect(t.connected).toBe(true);
+    expect(t.terminals.map((x: { id: string }) => x.id)).toContain('tm_rusty_bar_1');
+    const till = (await post('/v1/admin/devices', { site: 'WELLY', name: 'Card till', kind: 'till' }, adminCookie)).json();
+    expect((await post(`/v1/admin/devices/${till.deviceId}`, { dojoTerminalId: 'tm_not_ours' }, adminCookie)).statusCode).toBe(409);
+    expect((await post(`/v1/admin/devices/${till.deviceId}`, { dojoTerminalId: 'tm_rusty_bar_1' }, adminCookie)).statusCode).toBe(200);
+    const pass = (await post('/v1/admin/devices', { site: 'WELLY', name: 'Pass', kind: 'kitchen' }, adminCookie)).json();
+    expect((await post(`/v1/admin/devices/${pass.deviceId}`, { dojoTerminalId: 'tm_rusty_bar_2' }, adminCookie)).statusCode).toBe(409);
+    expect((await post(`/v1/admin/devices/${till.deviceId}`, { dojoTerminalId: 'tm_rusty_bar_1' })).statusCode).not.toBe(200);
+    const j = await owner.query(`select data from journal where event = 'device.card_machine' and data->>'device' = $1`, [till.deviceId]);
+    expect(j.rows[0].data.to).toBe('tm_rusty_bar_1');
+  });
+
   it('adds printers only on the pub network', async () => {
     const bad = await post('/v1/admin/printers', { site: 'RUSTY', name: 'Kitchen', station: 'kitchen', host: '8.8.8.8', type: 'impact' }, adminCookie);
     expect(bad.statusCode).toBe(409);

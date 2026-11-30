@@ -4,7 +4,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { addPrinter } from '../src/admin.js';
 import { Doc, toText } from '../src/print/escpos.js';
 import { vatSummary } from '../src/print/tickets.js';
-import { getApp, key, owner, pool, till } from './helpers.js';
+import { getApp, key, owner, payByCard, pool, till } from './helpers.js';
 
 const COKE = 221413;   // £3.95, 20%
 const FISH = 237713;   // £18.50 master, 20%
@@ -28,9 +28,13 @@ async function paidTable(t: Till, items: [number, number][], tender: 'cash' | 'c
   const o = (await t.call('POST', '/v1/orders', { orderType: 'table', tableLabel: `R${key().slice(0, 6)}` })).json();
   let cur = o;
   for (const [plu, qty] of items) cur = (await t.call('POST', `/v1/orders/${o.id}/lines`, { idempotencyKey: key(), plu, qty })).json();
-  await t.call('POST', `/v1/orders/${o.id}/payments`, tender === 'cash'
-    ? { idempotencyKey: key(), tender, amountPence: cur.due_pence, tenderedPence: Math.ceil(cur.due_pence / 1000) * 1000 }
-    : { idempotencyKey: key(), tender, amountPence: cur.due_pence, providerRef: `test_${key().replace(/-/g, '').slice(0, 20)}` });
+  if (tender === 'cash') {
+    await t.call('POST', `/v1/orders/${o.id}/payments`,
+      { idempotencyKey: key(), tender, amountPence: cur.due_pence, tenderedPence: Math.ceil(cur.due_pence / 1000) * 1000 });
+  } else {
+    const r = await payByCard(t, o.id, cur.due_pence);
+    if (r.attempt.status !== 'approved') throw new Error(`card not approved: ${JSON.stringify(r.attempt)}`);
+  }
   return (await t.call('POST', `/v1/orders/${o.id}/close`)).json();
 }
 async function lastPrint(kind: string) {

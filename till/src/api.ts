@@ -2,7 +2,9 @@
 const DEVICE_KEY = 'epos.device';
 
 export interface Device { deviceId: string; siteId: number; name: string; deviceToken: string; kind?: 'till' | 'kitchen'; station?: 'kitchen' | 'bar' | null }
-export interface Me { staff: { id: number; name: string; role: Role }; device: { name: string }; site: { code: string; name: string } }
+export interface Me { staff: { id: number; name: string; role: Role }; device: { name: string }; site: { code: string; name: string }; card?: { available: boolean; testMode: boolean } }
+export interface CardAttempt { id: string; status: 'started' | 'signature' | 'approved' | 'declined' | 'cancelled' | 'failed'; amount_pence: number; detail: string | null }
+export interface CardResult { attempt: CardAttempt; order?: Order }
 export type Role = 'team' | 'supervisor' | 'manager' | 'admin';
 export type Course = 'none' | 'drinks' | 'small' | 'large' | 'dessert';
 export interface MenuItem { plu: number; name: string; price_pence: number; course: Course; category: string; measure: string | null; base_name: string; group_key: string }
@@ -123,10 +125,15 @@ export const api = {
   },
   voidLine: (orderId: string, lineId: string, reason: string, approverPin?: string) =>
     call<Order>('POST', `/v1/orders/${orderId}/lines/${lineId}/void`, { reason, ...(approverPin ? { approverPin } : {}) }),
-  pay: (orderId: string, p: { tender: 'cash' | 'card'; amountPence: number; tenderedPence?: number; providerRef?: string }) => {
+  pay: (orderId: string, p: { tender: 'cash'; amountPence: number; tenderedPence?: number }) => {
     const idempotencyKey = crypto.randomUUID();
     return retrying(() => call<Order>('POST', `/v1/orders/${orderId}/payments`, { idempotencyKey, ...p }));
   },
+  // Card machine: the server talks to Dojo; the till only starts, watches and cancels.
+  cardStart: (orderId: string, amountPence: number) => call<CardResult>('POST', `/v1/orders/${orderId}/card`, { amountPence }),
+  cardStatus: (attemptId: string) => call<CardResult>('GET', `/v1/card/${attemptId}`),
+  cardCancel: (attemptId: string) => call<CardResult>('POST', `/v1/card/${attemptId}/cancel`),
+  cardSignature: (attemptId: string, accepted: boolean) => call<CardResult>('POST', `/v1/card/${attemptId}/signature`, { accepted }),
   editLine: (orderId: string, lineId: string, change: { course?: Course; note?: string }) =>
     call<Order>('POST', `/v1/orders/${orderId}/lines/${lineId}`, change),
   send: (orderId: string) => call<Order>('POST', `/v1/orders/${orderId}/send`),

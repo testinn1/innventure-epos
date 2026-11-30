@@ -5,6 +5,7 @@ import { createDevice, createStaff } from '../src/admin.js';
 import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { createPool } from '../src/db/pool.js';
+import { startFakeDojo } from './fake-dojo.js';
 import { ADMIN_URL, FILE_DB, OWNER_URL, TEMPLATE_DB, testEnv } from './env.js';
 
 // This file's own copy of the test database.
@@ -17,9 +18,11 @@ export const cfg = loadConfig(testEnv as unknown as NodeJS.ProcessEnv);
 export const pool = createPool(cfg.DATABASE_URL);
 export const owner = new pg.Pool({ connectionString: OWNER_URL, max: 2 });
 
+export const fakeDojo = await startFakeDojo();
+
 let app: FastifyInstance;
 export async function getApp() {
-  app ??= await buildApp(cfg, pool);
+  app ??= await buildApp(cfg, pool, { dojo: fakeDojo.dojo });
   return app;
 }
 
@@ -81,3 +84,21 @@ export async function hubDevice(site: string) {
 }
 
 export const key = () => randomUUID();
+
+/** Links a Dojo card machine to a till (as a manager would in the back office). */
+export async function linkCardMachine(deviceId: string, terminalId = 'tm_rusty_bar_1') {
+  await owner.query(`update device set dojo_terminal_id = $2 where id = $1`, [deviceId, terminalId]);
+}
+
+type Caller = Awaited<ReturnType<typeof till>>;
+/** Takes a card payment through the (fake) card machine, polling until it finishes. */
+export async function payByCard(t: Caller, orderId: string, amountPence: number) {
+  await linkCardMachine(t.dev.id, (await owner.query(`select dojo_terminal_id from device where id = $1`, [t.dev.id])).rows[0]?.dojo_terminal_id ?? 'tm_rusty_bar_1');
+  const start = await t.call('POST', `/v1/orders/${orderId}/card`, { amountPence });
+  if (start.statusCode !== 200) throw new Error(`card start failed: ${start.body}`);
+  let r = start.json();
+  for (let i = 0; i < 5 && ['started', 'signature'].includes(r.attempt.status); i++) {
+    r = (await t.call('GET', `/v1/card/${r.attempt.id}`)).json();
+  }
+  return r as { attempt: { id: string; status: string; detail: string | null }; order?: { paid_pence: number; payments: { provider_ref: string }[] } };
+}

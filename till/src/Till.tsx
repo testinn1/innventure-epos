@@ -6,6 +6,8 @@ import {
 } from './api';
 import { PinPad } from './PinPad';
 import { Reports } from './Reports';
+import { CardWait } from './CardWait';
+import type { CardAttempt, Order as OrderT } from './api';
 
 type Modal =
   | { kind: 'new' }
@@ -14,6 +16,7 @@ type Modal =
   | { kind: 'service' }
   | { kind: 'away' }
   | { kind: 'pay' }
+  | { kind: 'card'; attempt: CardAttempt }
   | { kind: 'nosale' }
   | { kind: 'done'; change: number; total: number; orderId: string }
   | { kind: 'reports' }
@@ -95,6 +98,20 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
     setBusy(true);
     setModalError(null);
     try { await fn(); } catch (e) { setModalError(e instanceof Error ? e.message : 'Something went wrong'); } finally { setBusy(false); }
+  };
+
+  // After any payment: close the bill if it is fully paid, otherwise go back to it.
+  const afterPayment = async (paid: OrderT, change: number) => {
+    let o = paid;
+    if (o.due_pence === o.paid_pence) {
+      o = await api.close(o.id);
+      setOrder(null);
+      setModal({ kind: 'done', change, total: o.due_pence, orderId: o.id });
+    } else {
+      setOrder(o);
+      setModal(null);
+    }
+    refreshOrders();
   };
 
   const add = (item: MenuItem) => run(async () => {
@@ -273,20 +290,19 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
       {modal?.kind === 'nosale' && <NoSale me={me} error={modalError} onCancel={() => setModal(null)}
         onConfirm={(reason, pin) => runInModal(async () => { await api.noSale(reason, pin); setModal(null); setToast('Drawer opened. Recorded in the journal.'); })} />}
 
-      {modal?.kind === 'pay' && order && <Pay remaining={remaining} error={modalError} onCancel={() => setModal(null)}
+      {modal?.kind === 'pay' && order && <Pay remaining={remaining} card={me.card} error={modalError} onCancel={() => setModal(null)}
+        onCard={(amountPence) => runInModal(async () => {
+          const r = await api.cardStart(order.id, amountPence);
+          setModal({ kind: 'card', attempt: r.attempt });
+        })}
         onPay={(p) => runInModal(async () => {
-          let o = await api.pay(order.id, p);
-          const change = (p.tenderedPence ?? p.amountPence) - p.amountPence;
-          if (o.due_pence === o.paid_pence) {
-            o = await api.close(o.id);
-            setOrder(null);
-            setModal({ kind: 'done', change, total: o.due_pence, orderId: o.id });
-          } else {
-            setOrder(o);
-            setModal(null);
-          }
-          refreshOrders();
+          const o = await api.pay(order.id, p);
+          await afterPayment(o, (p.tenderedPence ?? p.amountPence) - p.amountPence);
         })} />}
+
+      {modal?.kind === 'card' && order && <CardWait attempt={modal.attempt}
+        onApproved={(o) => run(() => afterPayment(o, 0))}
+        onBack={() => setModal({ kind: 'pay' })} />}
 
       {modal?.kind === 'done' && (
         <div className="overlay" onClick={() => setModal(null)}>
@@ -471,14 +487,16 @@ function NoSale({ me, error, onConfirm, onCancel }: { me: Me; error: string | nu
   return <ReasonThenApproval me={me} error={error} title="Open drawer, no sale" reasons={['Change for float', 'Cash lift', 'Petty cash', 'Till check']} onConfirm={onConfirm} onCancel={onCancel} />;
 }
 
-function Pay({ remaining, error, onPay, onCancel }: {
-  remaining: number; error: string | null; onCancel: () => void;
-  onPay: (p: { tender: 'cash' | 'card'; amountPence: number; tenderedPence?: number; providerRef?: string }) => void;
+function Pay({ remaining, card, error, onPay, onCard, onCancel }: {
+  remaining: number; card?: Me['card']; error: string | null; onCancel: () => void;
+  onPay: (p: { tender: 'cash'; amountPence: number; tenderedPence?: number }) => void;
+  onCard: (amountPence: number) => void;
 }) {
   const [entry, setEntry] = useState('');
   const tendered = entry ? Number(entry) : 0;
   const notes = [500, 1000, 2000, 5000].filter((n) => n >= remaining).slice(0, 3);
   const cash = (t: number) => onPay({ tender: 'cash', amountPence: Math.min(t, remaining), tenderedPence: t });
+  const cardPart = tendered > 0 && tendered < remaining;
   return (
     <div className="overlay">
       <div className="dialog pay">
@@ -486,20 +504,24 @@ function Pay({ remaining, error, onPay, onCancel }: {
         {error && <div className="pin-error" role="alert">{error}</div>}
         <div className="pay-cols">
           <div>
-            <div className="side-head">Card</div>
-            <button className="btn wide big-btn" disabled title="Connects when the Dojo integration is built">Send to card machine</button>
-            {import.meta.env.DEV && (
-              <button className="btn wide" onClick={() => onPay({ tender: 'card', amountPence: remaining, providerRef: `test_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}` })}>
-                Test card (development only)
-              </button>
+            <div className="side-head">Card {card?.testMode && <span className="test-badge">TEST MODE</span>}</div>
+            {card?.available ? (
+              <>
+                <button className="btn primary wide big-btn" onClick={() => onCard(remaining)}>Card machine {money(remaining)}</button>
+                <button className="btn wide" disabled={!cardPart} onClick={() => onCard(tendered)}>
+                  {cardPart ? `Card machine ${money(tendered)} (split)` : 'Split: type an amount, then tap here'}
+                </button>
+                <div className="muted small">The bill is only paid once Dojo confirms the card.</div>
+              </>
+            ) : (
+              <div className="muted small">No card machine is linked to this till. A manager can link one in the back office under Devices.</div>
             )}
-            <div className="muted small">Card payments count only once Dojo confirms them.</div>
           </div>
           <div>
             <div className="side-head">Cash</div>
             <button className="btn primary wide" onClick={() => cash(remaining)}>Exact {money(remaining)}</button>
             <div className="row-btns">{notes.map((n) => <button key={n} className="btn wide" onClick={() => cash(n)}>{money(n)}</button>)}</div>
-            <div className="tendered">Tendered {money(tendered)}</div>
+            <div className="tendered">Amount {money(tendered)}</div>
             <div className="keys small-keys">
               {['1', '2', '3', '4', '5', '6', '7', '8', '9', '00', '0', '⌫'].map((k) => (
                 <button key={k} className="key" onClick={() => setEntry((e) => (k === '⌫' ? e.slice(0, -1) : (e + k).replace(/^0+/, '').slice(0, 7)))}>{k}</button>

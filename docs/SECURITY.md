@@ -16,8 +16,11 @@ wherever possible, so it still holds if the API itself is compromised. Every one
 | Void a drink and keep the cash | Team members need a supervisor or manager to approve with **their own** PIN at **that** site. Nobody can approve their own void. Every void records who, who approved and why. | `order_line_before_update`, `staff_can_approve` |
 | Open the drawer for no sale | Needs a reason and supervisor approval; journaled. | `/v1/drawer/no-sale` |
 | Close a bill without the money | An order can only close when payments equal the total exactly. Payments over the amount due are refused; cash change is recorded separately. | `guest_order_before_update`, `payment_before_insert` |
-| Claim a card payment that never happened | Card payments are accepted only after the card provider confirms them (Dojo adapter). Production refuses card payments until that adapter is live. | `src/payments.ts` |
-| Use one real card payment to settle two bills | A provider reference can be used once, ever. | `payment_provider_ref_once` index |
+| Claim a card payment that never happened | The till cannot send a card payment at all. The server creates the Dojo payment, sends it to the till's card machine, and records it only after reading it back from Dojo: captured, in GBP, for exactly the amount asked, tagged with this bill and this attempt. The database refuses any card payment without a matching approved card attempt. | `src/routes/cards.ts`, `payment_before_insert` |
+| Use one real card payment to settle two bills | A Dojo payment id can be used once, ever, and each card attempt names its bill. | `payment_provider_ref_once` index, `card_attempt` |
+| Turn a declined card into an approved one | A card attempt's bill, amount, till and Dojo ids can never be edited, a finished attempt can never change, and attempts cannot be deleted. | `card_attempt_before` trigger |
+| Pay a bill twice while the card machine is busy | Only one card payment can be in progress on a bill, and nothing else can pay it meanwhile. If the bill changes and the card would overpay it, the card is refunded at once and nothing is recorded. | `card_attempt_one_live` index, `src/routes/cards.ts` |
+| Point a till at someone else's card machine | Only managers can link a machine, only machines on Innventure's Dojo account are accepted, and every change is journaled. | `device_admin_update`, `journal_device` |
 | Change a closed bill | Closed orders, their lines and payments are frozen. | triggers |
 | Quietly drop the service charge | Service charge is set from the site when a table bill opens. It can only be removed, never edited or raised, and removal needs a reason and supervisor approval, journaled with both names. | `guest_order_before_update` |
 | Void or remove service after the guest paid, and pocket the difference | Money taken can never be more than the bill; any change that would cause it is refused. | `order_paid_not_above_due` |
@@ -111,8 +114,8 @@ an append-only journal.
 
 ## Still to do before live use
 
-1. Dojo adapter: verify card payments against Dojo (payment intent or terminal session) for
-   amount and site, and handle refunds as separate, approved, journaled records.
+1. Dojo: final check against Dojo's sandbox with Innventure's test keys; card refunds to
+   guests as separate, approved, journaled records.
 2. Off-database copy of daily journal hashes (above).
 3. Refunds, discounts, comps and staff meals, each with approval rules and limits per role.
 4. Cash-up: expected versus counted cash per drawer, with variances journaled.

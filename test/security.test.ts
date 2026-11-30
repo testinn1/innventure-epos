@@ -135,19 +135,18 @@ describe('money in matches money due', () => {
     expect((await rusty.call('POST', `/v1/orders/${order.id}/lines/${order.lines[0].id}/void`, { reason: 'after close' })).statusCode).not.toBe(200);
   });
 
-  it('only accepts a confirmed card payment, and only once', async () => {
+  it('never lets the till record a card payment itself', async () => {
     const rusty = await till('RUSTY');
     const a = await openWith(rusty, [[COKE, 1]]);
-    const b = await openWith(rusty, [[COKE, 1]]);
-    const bad = await rusty.call('POST', `/v1/orders/${a.id}/payments`,
-      { idempotencyKey: key(), tender: 'card', amountPence: 395, providerRef: 'made-up' });
-    expect(bad.statusCode).toBe(402);
-    const ref = `test_${key().replace(/-/g, '').slice(0, 20)}`;
-    expect((await rusty.call('POST', `/v1/orders/${a.id}/payments`,
-      { idempotencyKey: key(), tender: 'card', amountPence: 395, providerRef: ref })).statusCode).toBe(200);
-    const reused = await rusty.call('POST', `/v1/orders/${b.id}/payments`,
-      { idempotencyKey: key(), tender: 'card', amountPence: 395, providerRef: ref });
-    expect(reused.statusCode).toBe(409);
+    const direct = await rusty.call('POST', `/v1/orders/${a.id}/payments`,
+      { idempotencyKey: key(), tender: 'card', amountPence: 395, providerRef: 'pi_made_up' });
+    expect(direct.statusCode).toBe(400);
+    // Even straight into the database as the app, a card payment needs a Dojo-confirmed attempt.
+    const siteId = (await owner.query(`select id from site where code = 'RUSTY'`)).rows[0].id;
+    await expect(withTx(pool, { siteId, staffId: rusty.person.id, deviceId: rusty.dev.id }, (c) => c.query(
+      `insert into payment (order_id, site_id, idempotency_key, tender, amount_pence, tendered_pence, provider_ref, taken_by, taken_device)
+       values ($1, app_site(), gen_random_uuid(), 'card', 395, 395, 'pi_made_up', app_staff(), app_device())`, [a.id])))
+      .rejects.toThrow(/confirmed by Dojo/);
   });
 
   it('allows only one open bill per table', async () => {

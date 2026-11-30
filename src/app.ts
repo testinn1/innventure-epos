@@ -10,14 +10,15 @@ import { ZodError } from 'zod';
 import { makeAuth } from './auth.js';
 import type { Config } from './config.js';
 import { toHttp } from './lib/errors.js';
-import { makeCardVerifier, type CardVerifier } from './payments.js';
+import { dojoFromConfig, dojoTestMode } from './payments.js';
+import type { Dojo } from './payments/dojo.js';
 import { authRoutes } from './routes/auth.js';
 import { adminRoutes } from './routes/admin.js';
 import { hubRoutes } from './routes/hub.js';
 import { kitchenRoutes } from './routes/kitchen.js';
 import { orderRoutes } from './routes/orders.js';
 
-export async function buildApp(cfg: Config, pool: pg.Pool, deps: { cards?: CardVerifier } = {}) {
+export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo | null } = {}) {
   const app = Fastify({
     bodyLimit: 32 * 1024,
     trustProxy: cfg.NODE_ENV === 'production', // Railway's proxy sets X-Forwarded-For
@@ -70,7 +71,7 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { cards?: CardV
   });
 
   const auth = makeAuth(cfg, pool);
-  const cards = deps.cards ?? makeCardVerifier(cfg);
+  const dojo = deps.dojo !== undefined ? deps.dojo : dojoFromConfig(cfg);
 
   // Railway checks this before switching traffic to a new deploy.
   app.get('/health', { config: { rateLimit: false } }, async (_req, reply) => {
@@ -82,9 +83,9 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { cards?: CardV
     }
   });
   await app.register(authRoutes, { cfg, pool, auth });
-  await app.register(orderRoutes, { pool, auth, cards });
+  await app.register(orderRoutes, { pool, auth, dojo, cardTestMode: dojoTestMode(cfg) });
   await app.register(kitchenRoutes, { pool, auth });
   await app.register(hubRoutes, { pool, auth });
-  await app.register(adminRoutes, { cfg, pool });
+  await app.register(adminRoutes, { cfg, pool, dojo });
   return app;
 }

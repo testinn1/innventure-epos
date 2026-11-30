@@ -18,6 +18,12 @@ const schema = z.object({
   SESSION_HOURS: z.coerce.number().min(1).max(16).default(12),
   // Multiplies every rate limit. Only tests raise it; production must leave it at 1.
   RATE_LIMIT_SCALE: z.coerce.number().int().min(1).max(1000).default(1),
+  // Dojo card machines. Card payments stay switched off until all three are set.
+  DOJO_API_KEY: z.string().regex(/^[A-Za-z0-9_-]{20,300}$/, 'must be a Dojo secret key').optional(),
+  DOJO_SOFTWARE_HOUSE_ID: z.string().trim().min(1).max(100).optional(),
+  DOJO_RESELLER_ID: z.string().trim().min(1).max(100).optional(),
+  DOJO_API_URL: z.url().default('https://api.dojo.tech'),
+  DOJO_API_VERSION: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default('2026-02-27'),
 });
 
 export type Config = z.infer<typeof schema> & { allowedOrigins: string[] };
@@ -31,6 +37,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   const c = parsed.data;
   if (c.NODE_ENV === 'production' && c.RATE_LIMIT_SCALE !== 1) throw new Error('Invalid configuration: RATE_LIMIT_SCALE must be 1 in production');
+  if (c.NODE_ENV === 'production' && !c.DOJO_API_URL.startsWith('https://')) throw new Error('Invalid configuration: DOJO_API_URL must use https');
   const keys = [c.SESSION_SIGNING_KEY, c.PIN_PEPPER, c.DEVICE_TOKEN_PEPPER];
   if (new Set(keys).size !== keys.length) throw new Error('Invalid configuration: each secret must be different');
   return { ...c, allowedOrigins: c.ALLOWED_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean) };

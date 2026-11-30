@@ -46,6 +46,22 @@ every PIN and re-enrolling every device.
 3. Sign in; set up Google or Microsoft Authenticator with the key shown; enter its code.
 4. Delete the `ADMIN_SETUP_CODE` variable. Add other managers from the Managers page.
 
+## Dojo card machines
+
+Card payments stay switched off (cash only) until all three Dojo values are set. Add them in
+the `epos-api` Raw Editor yourself; do not send them by email or chat.
+
+| Variable | Value |
+|---|---|
+| `DOJO_API_KEY` | Secret key from the Dojo Developer Portal (`sk_sandbox_…` while testing, `sk_prod_…` for real money). Mark it sealed. |
+| `DOJO_SOFTWARE_HOUSE_ID` | Given by Dojo when Innventure registers as its own software house |
+| `DOJO_RESELLER_ID` | Given by Dojo with the software house id |
+| `DOJO_API_URL` | Leave unset (defaults to `https://api.dojo.tech`) |
+
+While a sandbox key is in place the till shows **TEST MODE** on the payment screen. Then, in the
+back office under **Tills & screens**, choose each till's card machine. Only machines on
+Innventure's Dojo account can be chosen, and each change is recorded in the journal.
+
 ## Admin tasks in production
 
 Run them inside the service so the owner address never leaves Railway:

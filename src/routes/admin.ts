@@ -1,3 +1,4 @@
+import type { Dojo } from '../payments/dojo.js';
 // Home Office back office. Every change goes through the database as the signed-in manager,
 // whose session the database itself checks; see migration 006.
 import { timingSafeEqual } from 'node:crypto';
@@ -29,8 +30,8 @@ function readCookie(req: FastifyRequest): string | null {
   return null;
 }
 
-export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; pool: pg.Pool }) {
-  const { cfg, pool } = opts;
+export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; pool: pg.Pool; dojo: Dojo | null }) {
+  const { cfg, pool, dojo } = opts;
   const secure = cfg.NODE_ENV === 'production';
   const setCookie = (reply: FastifyReply, token: string, maxAge: number) =>
     reply.header('set-cookie', `${COOKIE}=${token}; Path=/v1/admin; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`);
@@ -353,7 +354,7 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
 
   app.get('/v1/admin/devices', async (req) => asAdmin(req, async (c) => ({
     devices: (await c.query(
-      `select d.id, s.code as site, d.name, d.kind, d.station, d.created_at, d.enrolled_at, d.revoked_at, d.last_seen_at, d.receipt_printer_id,
+      `select d.id, s.code as site, d.name, d.kind, d.station, d.created_at, d.enrolled_at, d.revoked_at, d.last_seen_at, d.receipt_printer_id, d.dojo_terminal_id,
               (d.enrolled_at is null and d.enrol_expires_at > now()) as code_waiting
          from device d join site s on s.id = d.site_id order by s.name, d.kind, d.name`)).rows,
   })));
@@ -367,7 +368,10 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
 
   app.post('/v1/admin/devices/:id', async (req) => {
     const id = z.uuid().parse((req.params as { id: string }).id);
-    const b = z.object({ receiptPrinterId: z.uuid().nullable() }).strict().parse(req.body);
+    const b = z.object({
+      receiptPrinterId: z.uuid().nullable().optional(),
+      dojoTerminalId: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/).nullable().optional(),
+    }).strict().refine((v) => v.receiptPrinterId !== undefined || v.dojoTerminalId !== undefined, 'nothing to change').parse(req.body);
     return asAdmin(req, async (c) => {
       // The printer must be a receipt printer at the same site as the till.
       if (b.receiptPrinterId) {
@@ -375,10 +379,26 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
                                    where p.id = $1 and d.id = $2 and p.station = 'receipt'`, [b.receiptPrinterId, id]);
         if (!ok.rowCount) throw new HttpError(409, 'not_allowed', 'Choose a receipt printer at the same site');
       }
-      await c.query(`update device set receipt_printer_id = $2 where id = $1`, [id, b.receiptPrinterId]);
+      if (b.dojoTerminalId) {
+        // Only card machines that really exist on Innventure's Dojo account, and only on tills.
+        if (!dojo) throw new HttpError(503, 'card_not_configured', 'Dojo is not connected yet');
+        if (!(await dojo.terminals()).some((t) => t.id === b.dojoTerminalId)) {
+          throw new HttpError(409, 'not_allowed', 'That card machine is not on the Dojo account');
+        }
+        const kind = await c.query(`select kind from device where id = $1`, [id]);
+        if (kind.rows[0]?.kind !== 'till') throw new HttpError(409, 'not_allowed', 'Card machines can only be linked to tills');
+      }
+      if (b.receiptPrinterId !== undefined) await c.query(`update device set receipt_printer_id = $2 where id = $1`, [id, b.receiptPrinterId]);
+      if (b.dojoTerminalId !== undefined) await c.query(`update device set dojo_terminal_id = $2 where id = $1`, [id, b.dojoTerminalId]);
       return { ok: true };
     });
   });
+
+  // Card machines on Innventure's Dojo account, for linking to tills.
+  app.get('/v1/admin/dojo/terminals', async (req) => asAdmin(req, async () => {
+    if (!dojo) return { connected: false, terminals: [] };
+    return { connected: true, terminals: await dojo.terminals() };
+  }));
 
   app.post('/v1/admin/devices/:id/revoke', async (req) => {
     const id = z.uuid().parse((req.params as { id: string }).id);

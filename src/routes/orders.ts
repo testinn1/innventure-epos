@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { roleAtLeast, type Auth } from '../auth.js';
 import { withTx, type ActorContext } from '../db/pool.js';
 import { HttpError } from '../lib/errors.js';
-import type { CardVerifier } from '../payments.js';
+import type { Dojo } from '../payments/dojo.js';
+import { cardRoutes } from './cards.js';
 import { queueTickets } from '../print/queue.js';
 import { readTicket, receiptTicket } from '../print/tickets.js';
 
@@ -30,10 +31,10 @@ const VoidLine = z.object({ reason: Reason, approverPin: Pin.optional() }).stric
 
 const TakePayment = z.object({
   idempotencyKey: Uuid,
-  tender: z.enum(['cash', 'card']),
+  // Card payments only come from the card machine flow (routes/cards.ts).
+  tender: z.literal('cash'),
   amountPence: z.number().int().min(1).max(10_000_000),
   tenderedPence: z.number().int().min(1).max(10_000_000).optional(),
-  providerRef: z.string().max(100).optional(),
 }).strict();
 
 const EditLine = z.object({
@@ -58,8 +59,8 @@ function ctxOf(req: FastifyRequest): ActorContext {
   return { siteId: req.device!.siteId, deviceId: req.device!.id, staffId: req.staff!.id };
 }
 
-export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; auth: Auth; cards: CardVerifier }) {
-  const { pool, auth, cards } = opts;
+export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; auth: Auth; dojo: Dojo | null; cardTestMode: boolean }) {
+  const { pool, auth, dojo } = opts;
   app.addHook('preHandler', auth.staffHook);
 
   /** Supervisor or above approves by entering their own PIN on the till. */
@@ -94,6 +95,8 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
     const next = await c.query<{ course: string }>(NEXT_HELD_SQL, [id]);
     return { ...o.rows[0], next_course: next.rows[0]?.course ?? null, lines: lines.rows, payments: payments.rows };
   }
+
+  cardRoutes(app, { pool, dojo, ctxOf, loadOrder });
 
   app.get('/v1/menu', async (req) => {
     const { rows } = await pool.query(
@@ -133,6 +136,11 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
     staff: { id: req.staff!.id, name: req.staff!.name, role: req.staff!.role },
     device: { id: req.device!.id, name: req.device!.name, siteId: req.device!.siteId },
     site: (await pool.query('select code, name from site where id = $1', [req.device!.siteId])).rows[0],
+    card: await withTx(pool, ctxOf(req), async (c) => ({
+      // The till shows "Card machine" only when Dojo is connected and this till has a machine.
+      available: !!dojo && !!(await c.query(`select dojo_terminal_id from device where id = app_device()`)).rows[0]?.dojo_terminal_id,
+      testMode: opts.cardTestMode,
+    })),
   }));
 
   app.get('/v1/orders', async (req) => withTx(pool, ctxOf(req), async (c) => {
@@ -261,19 +269,13 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
     const id = Uuid.parse((req.params as { id: string }).id);
     const body = TakePayment.parse(req.body);
     const tendered = body.tenderedPence ?? body.amountPence;
-    if (body.tender === 'card') {
-      if (!body.providerRef) throw new HttpError(400, 'bad_request', 'Card payments need the provider reference');
-      if (tendered !== body.amountPence) throw new HttpError(400, 'bad_request', 'Card payments cannot give change');
-      await cards.verify({ providerRef: body.providerRef, amountPence: body.amountPence, siteId: req.device!.siteId });
-    }
     return withTx(pool, ctxOf(req), async (c) => {
       await c.query(
         `insert into payment (order_id, site_id, idempotency_key, tender, amount_pence, tendered_pence,
                               provider_ref, taken_by, taken_device)
          values ($1, app_site(), $2, $3, $4, $5, $6, app_staff(), app_device())
          on conflict (order_id, idempotency_key) do nothing returning id`,
-        [id, body.idempotencyKey, body.tender, body.amountPence, tendered,
-         body.tender === 'card' ? body.providerRef : null]).then(async (ins) => {
+        [id, body.idempotencyKey, body.tender, body.amountPence, tendered, null]).then(async (ins) => {
           if (ins.rows[0]) return;
           const prior = await c.query(`select tender, amount_pence from payment where order_id = $1 and idempotency_key = $2`,
             [id, body.idempotencyKey]);

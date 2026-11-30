@@ -1,0 +1,173 @@
+import { afterAll, describe, expect, it } from 'vitest';
+import { fakeDojo, getApp, key, linkCardMachine, owner, payByCard, pool, till } from './helpers.js';
+
+const COKE = 221413;
+
+type Till = Awaited<ReturnType<typeof till>>;
+async function bill(t: Till, qty = 2) {
+  const o = (await t.call('POST', '/v1/orders', { orderType: 'bar' })).json();
+  return (await t.call('POST', `/v1/orders/${o.id}/lines`, { idempotencyKey: key(), plu: COKE, qty })).json() as { id: string; due_pence: number };
+}
+async function poll(t: Till, id: string) { return (await t.call('GET', `/v1/card/${id}`)).json(); }
+async function attempts(orderId: string) {
+  return (await owner.query(`select status, detail from card_attempt where order_id = $1 order by created_at`, [orderId])).rows;
+}
+
+afterAll(async () => { await fakeDojo.close(); await pool.end(); await owner.end(); });
+
+describe('Dojo card machine payments', () => {
+  it('records the card payment only after Dojo confirms it, for that bill and amount', async () => {
+    const t = await till('RUSTY');
+    const o = await bill(t);
+    fakeDojo.next = 'Captured';
+    const r = await payByCard(t, o.id, o.due_pence);
+    expect(r.attempt.status).toBe('approved');
+    expect(r.order!.paid_pence).toBe(o.due_pence);
+    const ref = r.order!.payments[0]!.provider_ref;
+    const intent = fakeDojo.intents.get(ref)!;
+    expect(intent.amount).toEqual({ value: o.due_pence, currencyCode: 'GBP' });
+    expect(intent.metadata).toMatchObject({ attemptId: r.attempt.id, orderId: o.id, site: 'RUSTY' });
+    // Polling again changes nothing and never pays twice.
+    await poll(t, r.attempt.id);
+    expect((await owner.query(`select count(*)::int as n from payment where order_id = $1`, [o.id])).rows[0].n).toBe(1);
+    expect((await t.call('POST', `/v1/orders/${o.id}/close`)).json().status).toBe('closed');
+    const j = await owner.query(`select event from journal where data->>'order' = $1 and event like 'card.%'`, [o.id]);
+    expect(j.rows.map((x) => x.event)).toContain('card.started');
+  });
+
+  it('takes split payments: part on card, the rest in cash', async () => {
+    const t = await till('RUSTY');
+    const o = await bill(t, 4);
+    fakeDojo.next = 'Captured';
+    const r = await payByCard(t, o.id, 500);
+    expect(r.order!.paid_pence).toBe(500);
+    const rest = await t.call('POST', `/v1/orders/${o.id}/payments`,
+      { idempotencyKey: key(), tender: 'cash', amountPence: o.due_pence - 500, tenderedPence: o.due_pence - 500 });
+    expect(rest.json().paid_pence).toBe(o.due_pence);
+  });
+
+  it('records nothing when the card is declined or cancelled', async () => {
+    const t = await till('RUSTY');
+    for (const outcome of ['Declined', 'Canceled', 'Expired'] as const) {
+      const o = await bill(t);
+      fakeDojo.next = outcome;
+      const r = await payByCard(t, o.id, o.due_pence);
+      expect(r.attempt.status).toBe(outcome === 'Declined' ? 'declined' : 'cancelled');
+      expect((await t.call('GET', `/v1/orders/${o.id}`)).json().paid_pence).toBe(0);
+    }
+  });
+
+  it('refunds and refuses a Dojo payment that does not match the bill', async () => {
+    const t = await till('RUSTY');
+    for (const outcome of ['wrongAmount', 'wrongBill'] as const) {
+      const o = await bill(t);
+      fakeDojo.next = outcome;
+      const r = await payByCard(t, o.id, o.due_pence);
+      expect(r.attempt.status).toBe('failed');
+      expect(r.attempt.detail).toMatch(/did not match.*refunded/);
+      expect((await t.call('GET', `/v1/orders/${o.id}`)).json().paid_pence).toBe(0);
+      const a = (await owner.query(`select payment_intent_id from card_attempt where order_id = $1`, [o.id])).rows[0];
+      expect(fakeDojo.refunds.some((x) => x.intentId === a.payment_intent_id)).toBe(true);
+    }
+  });
+
+  it('asks staff to check a signature, and accepts or rejects it', async () => {
+    const t = await till('RUSTY');
+    for (const accepted of [true, false]) {
+      const o = await bill(t);
+      fakeDojo.next = 'signature';
+      const r = await payByCard(t, o.id, o.due_pence);
+      expect(r.attempt.status).toBe('signature');
+      const done = (await t.call('POST', `/v1/card/${r.attempt.id}/signature`, { accepted })).json();
+      expect(done.attempt.status).toBe(accepted ? 'approved' : 'cancelled');
+    }
+  });
+
+  it('lets staff cancel, and blocks other payments while the machine is busy', async () => {
+    const t = await till('RUSTY');
+    const o = await bill(t);
+    fakeDojo.next = 'stayBusy';
+    const r = await payByCard(t, o.id, o.due_pence);
+    expect(r.attempt.status).toBe('started');
+    // No second card payment and no cash while the machine has this bill.
+    expect((await t.call('POST', `/v1/orders/${o.id}/card`, { amountPence: 100 })).statusCode).toBe(409);
+    expect((await t.call('POST', `/v1/orders/${o.id}/payments`,
+      { idempotencyKey: key(), tender: 'cash', amountPence: 100, tenderedPence: 100 })).statusCode).toBe(409);
+    const c = (await t.call('POST', `/v1/card/${r.attempt.id}/cancel`)).json();
+    expect(c.attempt.status).toBe('cancelled');
+    expect((await t.call('POST', `/v1/orders/${o.id}/payments`,
+      { idempotencyKey: key(), tender: 'cash', amountPence: o.due_pence, tenderedPence: o.due_pence })).statusCode).toBe(200);
+  });
+
+  it('refunds the card when the bill changed while it was being taken', async () => {
+    const t = await till('RUSTY');
+    const o = await bill(t);
+    fakeDojo.next = 'stayBusy';
+    const r = await payByCard(t, o.id, o.due_pence);
+    // A supervisor voids a line on another till meanwhile, so the bill is now smaller.
+    const sup = await till('RUSTY', 'supervisor');
+    const line = (await sup.call('GET', `/v1/orders/${o.id}`)).json().lines[0];
+    await sup.call('POST', `/v1/orders/${o.id}/lines`, { idempotencyKey: key(), plu: COKE, qty: 1 });
+    const v = await sup.call('POST', `/v1/orders/${o.id}/lines/${line.id}/void`, { reason: 'wrong drink' });
+    expect(v.statusCode).toBe(200);
+    // Now the guest taps their card for the old amount.
+    const pi = (await owner.query(`select payment_intent_id from card_attempt where id = $1`, [r.attempt.id])).rows[0].payment_intent_id;
+    const sess = [...fakeDojo.sessions.values()].find((s) => s.intentId === pi)!;
+    sess.outcome = 'Captured';
+    const done = await poll(t, r.attempt.id);
+    expect(done.attempt.status).toBe('failed');
+    expect(done.attempt.detail).toMatch(/refunded/);
+    expect((await t.call('GET', `/v1/orders/${o.id}`)).json().paid_pence).toBe(0);
+    expect(fakeDojo.refunds.some((x) => x.intentId === sess.intentId)).toBe(true);
+  });
+
+  it('refuses more than is left to pay, and tills with no card machine', async () => {
+    const t = await till('RUSTY');
+    const o = await bill(t);
+    expect((await t.call('POST', `/v1/orders/${o.id}/card`, { amountPence: o.due_pence })).json().error).toBe('no_card_machine');
+    await linkCardMachine(t.dev.id, 'tm_rusty_bar_2');
+    expect((await t.call('POST', `/v1/orders/${o.id}/card`, { amountPence: o.due_pence + 1 })).statusCode).toBe(409);
+    const me = (await t.call('GET', '/v1/me')).json();
+    expect(me.card).toEqual({ available: true, testMode: false });
+  });
+
+  it('cannot see or touch another site\'s card payments', async () => {
+    const rusty = await till('RUSTY');
+    const o = await bill(rusty);
+    fakeDojo.next = 'stayBusy';
+    const r = await payByCard(rusty, o.id, o.due_pence);
+    const keys = await till('XKEYS');
+    expect((await keys.call('GET', `/v1/card/${r.attempt.id}`)).statusCode).toBe(404);
+    expect((await keys.call('POST', `/v1/card/${r.attempt.id}/cancel`)).statusCode).toBe(404);
+    await rusty.call('POST', `/v1/card/${r.attempt.id}/cancel`);
+  });
+
+  it('keeps card attempts tamper-proof in the database', async () => {
+    const t = await till('RUSTY');
+    const o = await bill(t);
+    fakeDojo.next = 'Declined';
+    const r = await payByCard(t, o.id, o.due_pence);
+    expect(r.attempt.status).toBe('declined');
+    const { withTx } = await import('../src/db/pool.js');
+    const siteId = (await owner.query(`select id from site where code = 'RUSTY'`)).rows[0].id;
+    const ctx = { siteId, staffId: t.person.id, deviceId: t.dev.id };
+    // A declined card cannot be turned into an approved one.
+    await expect(withTx(pool, ctx, (c) => c.query(`update card_attempt set status = 'approved' where id = $1`, [r.attempt.id])))
+      .rejects.toThrow(/finished card attempt/);
+    await expect(withTx(pool, ctx, (c) => c.query(`update card_attempt set amount_pence = 1 where id = $1`, [r.attempt.id])))
+      .rejects.toMatchObject({ code: '42501' });
+    await expect(withTx(pool, ctx, (c) => c.query(`delete from card_attempt where id = $1`, [r.attempt.id])))
+      .rejects.toMatchObject({ code: '42501' });
+    expect(await attempts(o.id)).toEqual([{ status: 'declined', detail: 'Card declined' }]);
+  });
+});
+
+describe('back office card machines', () => {
+  it('lists the Dojo card machines and links only real ones to tills', async () => {
+    const a = await getApp();
+    void a;
+    const terminals = await fakeDojo.dojo.terminals();
+    expect(terminals.map((x) => x.id)).toEqual(['tm_rusty_bar_1', 'tm_rusty_bar_2']);
+    expect(terminals[0]).toMatchObject({ tid: '12345678', name: 'Bar 1', status: 'Available' });
+  });
+});
