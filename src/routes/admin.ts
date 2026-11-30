@@ -134,8 +134,36 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
   // ------------------------------------------------------------ sites and products
 
   app.get('/v1/admin/sites', async (req) => asAdmin(req, async (c) => ({
-    sites: (await c.query(`select id, code, name, site_type, service_charge_bp, active from site order by name`)).rows,
+    sites: (await c.query(`select id, code, name, site_type, service_charge_bp, active, legal_name, address, phone, vat_number, receipt_footer
+                             from site order by name`)).rows,
   })));
+
+  // What prints at the top and bottom of each site's receipts, and its service charge.
+  app.post('/v1/admin/sites/:code', async (req) => {
+    const code = SiteCode.parse((req.params as { code: string }).code);
+    const opt = (n: number) => z.string().trim().max(n).nullable().transform((v) => v || null);
+    const b = z.object({
+      legalName: opt(80), address: opt(200), phone: opt(30), receiptFooter: opt(200),
+      vatNumber: z.string().trim().toUpperCase().transform((v) => v.replace(/\s/g, '')).pipe(z.string().regex(/^((GB)?\d{9}(\d{3})?)?$/, 'A VAT number is GB followed by 9 digits')).nullable().transform((v) => v || null),
+      serviceChargePercent: z.number().min(0).max(25),
+    }).strict().parse(req.body);
+    return asAdmin(req, async (c) => {
+      await c.query(`update site set legal_name = $2, address = $3, phone = $4, vat_number = $5, receipt_footer = $6, service_charge_bp = $7 where code = $1`,
+        [code, b.legalName, b.address, b.phone, b.vatNumber, b.receiptFooter, Math.round(b.serviceChargePercent * 100)]);
+      return { ok: true };
+    });
+  });
+
+  app.get('/v1/admin/reports', async (req) => {
+    const q = z.object({ site: SiteCode.optional() }).parse(req.query);
+    return asAdmin(req, async (c) => ({
+      reports: (await c.query(
+        `select z.id, s.code as site, s.name as site_name, z.number, z.from_at, z.to_at, z.totals, z.cash_expected, z.cash_counted,
+                z.variance, z.variance_reason, st.display_name as made_by
+           from z_report z join site s on s.id = z.site_id join staff st on st.id = z.made_by
+          where ($1::text is null or s.code = $1) order by z.to_at desc limit 60`, [q.site ?? null])).rows,
+    }));
+  });
 
   app.get('/v1/admin/products', async (req) => {
     const q = z.object({ q: z.string().max(60).default(''), site: SiteCode.optional(), offset: z.coerce.number().int().min(0).default(0) }).parse(req.query);
@@ -304,7 +332,7 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
 
   app.get('/v1/admin/devices', async (req) => asAdmin(req, async (c) => ({
     devices: (await c.query(
-      `select d.id, s.code as site, d.name, d.kind, d.station, d.created_at, d.enrolled_at, d.revoked_at, d.last_seen_at,
+      `select d.id, s.code as site, d.name, d.kind, d.station, d.created_at, d.enrolled_at, d.revoked_at, d.last_seen_at, d.receipt_printer_id,
               (d.enrolled_at is null and d.enrol_expires_at > now()) as code_waiting
          from device d join site s on s.id = d.site_id order by s.name, d.kind, d.name`)).rows,
   })));
@@ -314,6 +342,21 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
     const b = z.object({ site: SiteCode, name: Name, kind: z.enum(['till', 'kitchen', 'bar', 'hub']) }).strict().parse(req.body);
     return asAdmin(req, async (c) => createDevice(c, cfg.DEVICE_TOKEN_PEPPER, b.site, b.name,
       b.kind === 'kitchen' || b.kind === 'bar' ? b.kind : null, b.kind === 'hub'));
+  });
+
+  app.post('/v1/admin/devices/:id', async (req) => {
+    const id = z.uuid().parse((req.params as { id: string }).id);
+    const b = z.object({ receiptPrinterId: z.uuid().nullable() }).strict().parse(req.body);
+    return asAdmin(req, async (c) => {
+      // The printer must be a receipt printer at the same site as the till.
+      if (b.receiptPrinterId) {
+        const ok = await c.query(`select 1 from printer p join device d on d.site_id = p.site_id
+                                   where p.id = $1 and d.id = $2 and p.station = 'receipt'`, [b.receiptPrinterId, id]);
+        if (!ok.rowCount) throw new HttpError(409, 'not_allowed', 'Choose a receipt printer at the same site');
+      }
+      await c.query(`update device set receipt_printer_id = $2 where id = $1`, [id, b.receiptPrinterId]);
+      return { ok: true };
+    });
   });
 
   app.post('/v1/admin/devices/:id/revoke', async (req) => {

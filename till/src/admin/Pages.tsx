@@ -98,11 +98,12 @@ function Roles({ staff, sites, onClose, onSignedOut }: { staff: StaffRow; sites:
 
 // ------------------------------------------------------------------ devices
 
-interface DeviceRow { id: string; site: string; name: string; kind: string; station: string | null; enrolled_at: string | null; revoked_at: string | null; last_seen_at: string | null; code_waiting: boolean }
+interface DeviceRow { id: string; site: string; name: string; kind: string; station: string | null; enrolled_at: string | null; revoked_at: string | null; last_seen_at: string | null; code_waiting: boolean; receipt_printer_id: string | null }
 const KIND_LABEL = (d: { kind: string; station: string | null }) => d.kind === 'till' ? 'Till' : d.kind === 'hub' ? 'Print hub' : d.station === 'bar' ? 'Bar screen' : 'Kitchen screen';
 
 export function Devices({ sites, onSignedOut }: PageProps) {
   const list = useLoad(() => adminCall<{ devices: DeviceRow[] }>('GET', '/devices'), [], onSignedOut);
+  const printers = useLoad(() => adminCall<{ printers: PrinterRow[] }>('GET', '/printers'), [], onSignedOut);
   const act = useAction(onSignedOut);
   const [adding, setAdding] = useState(false);
   const [code, setCode] = useState<{ name: string; code: string; kind: string } | null>(null);
@@ -115,10 +116,17 @@ export function Devices({ sites, onSignedOut }: PageProps) {
       <p className="bo-muted">Each till, kitchen screen and print hub is set up once with a code from here. Revoke a lost or stolen one and it stops working at once.</p>
       {(list.error || act.error) && <div className="bo-error">{list.error ?? act.error}</div>}
       <table className="bo-table">
-        <thead><tr><th>Site</th><th>Name</th><th>Type</th><th>Status</th><th /></tr></thead>
+        <thead><tr><th>Site</th><th>Name</th><th>Type</th><th>Status</th><th>Receipts print on</th><th /></tr></thead>
         <tbody>{list.data?.devices.map((d) => (
           <tr key={d.id} className={d.revoked_at ? 'off' : ''}>
             <td>{siteName(d.site)}</td><td>{d.name}</td><td>{KIND_LABEL(d)}</td><td>{status(d)}</td>
+            <td>{d.kind === 'till' && !d.revoked_at && (
+              <select value={d.receipt_printer_id ?? ''} disabled={act.busy} onChange={(e) => act.run(async () => {
+                await adminCall('POST', `/devices/${d.id}`, { receiptPrinterId: e.target.value || null }); list.reload();
+              })}>
+                <option value="">The site's first receipt printer</option>
+                {printers.data?.printers.filter((p) => p.site === d.site && p.station === 'receipt' && p.active).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>)}</td>
             <td>{!d.revoked_at && <button className="bo-btn small danger" disabled={act.busy} onClick={() => {
               if (confirm(`Revoke ${d.name}? It will stop working straight away.`)) act.run(async () => { await adminCall('POST', `/devices/${d.id}/revoke`, {}); list.reload(); });
             }}>Revoke</button>}</td>
@@ -160,7 +168,7 @@ function AddDevice({ sites, onAdded, onClose, onSignedOut }: { sites: PageProps[
 
 // ------------------------------------------------------------------ printers
 
-interface PrinterRow { id: string; site: string; name: string; station: string; host: string; port: number; language: string; columns: number; model: string | null; active: boolean; last_status: string | null; last_error: string | null }
+export interface PrinterRow { id: string; site: string; name: string; station: string; host: string; port: number; language: string; columns: number; model: string | null; active: boolean; last_status: string | null; last_error: string | null }
 
 export function Printers({ sites, onSignedOut }: PageProps) {
   const list = useLoad(() => adminCall<{ printers: PrinterRow[] }>('GET', '/printers'), [], onSignedOut);

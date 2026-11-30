@@ -45,6 +45,15 @@ export function printWarning(s: PrinterStatus | null): string | null {
   return null;
 }
 
+export interface Totals {
+  from: string; to: string; bills: number; items_pence: number; service_pence: number; total_pence: number;
+  vat: { code: string; rate_bp: number; gross_pence: number; vat_pence: number }[];
+  payments: { tender: string; count: number; pence: number }[]; cash_pence: number;
+  voids: { count: number; pence: number }; service_removed: number; no_sales: number; open_bills: number;
+  by_category: { category: string; qty: number; pence: number }[];
+}
+export interface ZReport { id: string; number: number; totals: Totals; cash_expected: number; cash_counted: number; variance: number; variance_reason: string | null; printed: boolean }
+
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
 }
@@ -124,6 +133,10 @@ export const api = {
   away: (orderId: string, course?: FoodCourse) => call<Order>('POST', `/v1/orders/${orderId}/away`, course ? { course } : {}),
   removeService: (orderId: string, reason: string, approverPin?: string) =>
     call<Order>('POST', `/v1/orders/${orderId}/service-charge/remove`, { reason, ...(approverPin ? { approverPin } : {}) }),
+  printReceipt: (orderId: string) => call<{ printed: boolean }>('POST', `/v1/orders/${orderId}/receipt`),
+  xRead: () => call<Totals>('GET', '/v1/reports/x'),
+  printX: () => call<{ printed: boolean }>('POST', '/v1/reports/x/print'),
+  zRead: (countedPence: number, reason?: string) => call<ZReport>('POST', '/v1/reports/z', { countedPence, ...(reason ? { reason } : {}) }),
   printerStatus: () => call<PrinterStatus>('GET', '/v1/printers/status'),
   kitchen: () => call<KitchenFeed>('GET', '/v1/kitchen'),
   bump: (orderId: string, course: Course) => call<{ done: number }>('POST', '/v1/kitchen/bump', { orderId, course }),

@@ -20,8 +20,8 @@ export async function adminCall<T>(method: 'GET' | 'POST', path: string, body?: 
 }
 
 export interface Me { id: number; email: string; display_name: string; role: 'admin' | 'editor'; must_change_password: boolean }
-export interface Site { id: number; code: string; name: string; site_type: string }
-export const pounds = (p: number | null | undefined) => (p == null ? '' : `£${(p / 100).toFixed(2)}`);
+export interface Site { id: number; code: string; name: string; site_type: string; service_charge_bp: number; legal_name: string | null; address: string | null; phone: string | null; vat_number: string | null; receipt_footer: string | null }
+export const pounds = (p: number | null | undefined) => (p == null ? '' : `${p < 0 ? '-' : ''}£${(Math.abs(p) / 100).toFixed(2)}`);
 export const toPence = (s: string) => { const n = Number(s.replace(/[£,\s]/g, '')); return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) : null; };
 export const COURSE_LABEL: Record<string, string> = { drinks: 'Drinks', small: 'Small plates', large: 'Large plates', dessert: 'Desserts', none: 'No course' };
 export const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : '');

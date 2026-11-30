@@ -5,6 +5,7 @@ import {
   type Course, type FoodCourse, type Line, type Me, type MenuItem, type Order, type OrderSummary,
 } from './api';
 import { PinPad } from './PinPad';
+import { Reports } from './Reports';
 
 type Modal =
   | { kind: 'new' }
@@ -14,7 +15,8 @@ type Modal =
   | { kind: 'away' }
   | { kind: 'pay' }
   | { kind: 'nosale' }
-  | { kind: 'done'; change: number; total: number }
+  | { kind: 'done'; change: number; total: number; orderId: string }
+  | { kind: 'reports' }
   | null;
 
 interface Tile { key: string; name: string; items: MenuItem[] }
@@ -45,6 +47,12 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   const [sizes, setSizes] = useState<Tile | null>(null);
   const [modal, setModal] = useState<Modal>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [toastOk, setToastOk] = useState<string | null>(null);
+  useEffect(() => {
+    if (!toastOk) return;
+    const t = window.setTimeout(() => setToastOk(null), 3000);
+    return () => window.clearTimeout(t);
+  }, [toastOk]);
   const [busy, setBusy] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
   const [printStatus, setPrintStatus] = useState<PrinterStatus | null>(null);
@@ -111,6 +119,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         <div className="site">{me.site.name}</div>
         <div className="muted">{me.device.name}</div>
         <div className="spacer" />
+        {canApprove(me.staff.role) && <button className="btn ghost" onClick={() => setModal({ kind: 'reports' })}>Reports</button>}
         <button className="btn ghost" onClick={() => setModal({ kind: 'nosale' })}>No sale</button>
         <div className="who"><span className="avatar">{me.staff.name.slice(0, 1)}</span>{me.staff.name}<span className="role">{me.staff.role}</span></div>
         <button className="btn ghost" onClick={onSignOut}>Sign out</button>
@@ -163,7 +172,8 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
       </main>
 
       <section className="basket">
-        {order ? <Basket order={order} onPark={() => setOrder(null)} onLine={(line) => setModal({ kind: 'line', line })} /> :
+        {order ? <Basket order={order} onPark={() => setOrder(null)} onLine={(line) => setModal({ kind: 'line', line })}
+          onPrintBill={() => run(async () => { await api.printReceipt(order.id); setToastOk('Bill sent to the printer'); })} /> :
           <div className="empty">Pick a bill or tap a product to start a bar sale</div>}
         <div className="totals">
           {order && order.order_type === 'table' && (
@@ -193,7 +203,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
               onPick={() => setModal({ kind: 'away' })} />
           )}
           <button className="btn primary wide" disabled={!order || busy}
-            onClick={() => (remaining === 0 ? run(async () => { const o = await api.close(order!.id); setOrder(null); refreshOrders(); setModal({ kind: 'done', change: 0, total: o.due_pence }); }) : setModal({ kind: 'pay' }))}>
+            onClick={() => (remaining === 0 ? run(async () => { const o = await api.close(order!.id); setOrder(null); refreshOrders(); setModal({ kind: 'done', change: 0, total: o.due_pence, orderId: o.id }); }) : setModal({ kind: 'pay' }))}>
             {remaining === 0 && order ? (order.due_pence === 0 ? 'Close empty bill' : 'Close bill') : `Pay ${money(remaining)}`}
           </button>
         </div>
@@ -217,6 +227,8 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
       )}
 
       {toast && <div className="toast" role="alert" onClick={() => setToast(null)}>{toast}</div>}
+      {toastOk && !toast && <div className="toast ok" role="status">{toastOk}</div>}
+      {modal?.kind === 'reports' && <Reports me={me} onClose={() => { setModal(null); refreshOrders(); }} />}
 
       {modal?.kind === 'new' && <NewTable openTables={orders} onCancel={() => setModal(null)} onOpen={(label) => run(async () => {
         // A table that already has a bill opens that bill rather than starting a second one.
@@ -268,7 +280,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
           if (o.due_pence === o.paid_pence) {
             o = await api.close(o.id);
             setOrder(null);
-            setModal({ kind: 'done', change, total: o.due_pence });
+            setModal({ kind: 'done', change, total: o.due_pence, orderId: o.id });
           } else {
             setOrder(o);
             setModal(null);
@@ -282,7 +294,10 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
             <div className="pin-title">Bill closed</div>
             <div className="muted">Total {money(modal.total)}</div>
             {modal.change > 0 && <div className="change">Change {money(modal.change)}</div>}
-            <button className="btn primary wide" onClick={() => setModal(null)}>Done</button>
+            <div className="row-btns" onClick={(e) => e.stopPropagation()}>
+              <button className="btn wide" onClick={() => run(async () => { await api.printReceipt(modal.orderId); setToastOk('Receipt sent to the printer'); setModal(null); })}>Print receipt</button>
+              <button className="btn primary wide" onClick={() => setModal(null)}>Done</button>
+            </div>
           </div>
         </div>
       )}
@@ -290,7 +305,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   );
 }
 
-function Basket({ order, onLine, onPark }: { order: Order; onLine: (l: Line) => void; onPark: () => void }) {
+function Basket({ order, onLine, onPark, onPrintBill }: { order: Order; onLine: (l: Line) => void; onPark: () => void; onPrintBill: () => void }) {
   const groups = useMemo(() => COURSES.map((c) => ({ ...c, lines: order.lines.filter((l) => l.course === c.id) }))
     .filter((g) => g.lines.length > 0), [order]);
   const state = (lines: Line[]) => {
@@ -304,7 +319,10 @@ function Basket({ order, onLine, onPark }: { order: Order; onLine: (l: Line) => 
     <div className="lines">
       <div className="basket-head">
         <span>{tableName(order.table_label, order.order_type)}</span>
-        <button className="btn ghost small-btn" onClick={onPark}>Park</button>
+        <span className="row-btns">
+          <button className="btn ghost small-btn" disabled={order.due_pence === 0} onClick={onPrintBill}>Print bill</button>
+          <button className="btn ghost small-btn" onClick={onPark}>Park</button>
+        </span>
       </div>
       {groups.map((g) => (
         <div key={g.id}>

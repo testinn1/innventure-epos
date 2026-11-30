@@ -6,6 +6,7 @@ import { withTx, type ActorContext } from '../db/pool.js';
 import { HttpError } from '../lib/errors.js';
 import type { CardVerifier } from '../payments.js';
 import { queueTickets } from '../print/queue.js';
+import { readTicket, receiptTicket } from '../print/tickets.js';
 
 const Uuid = z.uuid();
 const Reason = z.string().trim().min(3).max(140);
@@ -303,6 +304,89 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
       return { open: true };
     });
   });
+
+  /** The till's own receipt printer, or the site's first one. */
+  async function receiptPrinter(c: pg.PoolClient) {
+    const { rows } = await c.query<{ id: string; language: 'escpos' | 'escpos-impact'; columns: number }>(
+      `select p.id, p.language, p.columns from printer p
+         left join device d on d.id = app_device()
+        where p.active and p.station = 'receipt' and p.site_id = app_site()
+        order by (p.id = d.receipt_printer_id) desc, p.name limit 1`);
+    if (!rows[0]) throw new HttpError(409, 'no_printer', 'No receipt printer is set up for this till');
+    return rows[0];
+  }
+
+  async function siteDetails(c: pg.PoolClient) {
+    return (await c.query(`select name, legal_name, address, phone, vat_number, receipt_footer from site where id = app_site()`)).rows[0];
+  }
+
+  // Prints the bill (open) or the VAT receipt (closed) on the till's receipt printer.
+  app.post('/v1/orders/:id/receipt', async (req) => {
+    const id = Uuid.parse((req.params as { id: string }).id);
+    return withTx(pool, ctxOf(req), async (c) => {
+      const order = await loadOrder(c, id) as Record<string, unknown> & { lines: Record<string, unknown>[]; payments: Record<string, unknown>[] };
+      const printer = await receiptPrinter(c);
+      const server = (await c.query(`select display_name from staff where id = $1`, [order.opened_by])).rows[0]?.display_name ?? '';
+      const vat = (await c.query<{ id: string; vat_code: string; vat_rate_bp: number }>(
+        `select id, vat_code, vat_rate_bp from order_line where order_id = $1`, [id])).rows;
+      const codeOf = new Map(vat.map((v) => [v.id, v]));
+      const label = order.table_label as string | null;
+      const body = receiptTicket({
+        site: await siteDetails(c), server, at: new Date(), final: order.status === 'closed',
+        table: label ? (/^\d+$/.test(label) ? `Table ${label}` : label) : order.order_type === 'bar' ? 'Bar' : 'Takeaway',
+        orderRef: `#${String(id).slice(0, 8).toUpperCase()}`,
+        lines: order.lines.filter((l) => l.status === 'active').map((l) => ({
+          qty: l.qty as number, name: l.name as string, total_pence: l.line_total_pence as number,
+          vat_code: codeOf.get(l.id as string)!.vat_code, vat_rate_bp: codeOf.get(l.id as string)!.vat_rate_bp })),
+        itemsPence: order.items_pence as number, servicePence: order.service_pence as number, serviceBp: order.service_charge_bp as number,
+        totalPence: order.due_pence as number,
+        payments: order.payments.map((p) => ({ tender: p.tender as string, amount_pence: p.amount_pence as number, change_pence: p.change_pence as number })),
+        language: printer.language, columns: printer.columns,
+      });
+      await c.query(`insert into print_job (site_id, printer_id, kind, order_id, body) values (app_site(), $1, 'receipt', $2, $3)`, [printer.id, id, body]);
+      return { printed: true };
+    });
+  });
+
+  // X read: the figures so far. Supervisors and above.
+  app.get('/v1/reports/x', async (req) => withTx(pool, ctxOf(req), async (c) =>
+    (await c.query('select x_read() as t')).rows[0].t));
+
+  async function printRead(c: pg.PoolClient, kind: 'X' | 'Z', totals: Record<string, unknown>, extra: { number?: number; cash?: { expected: number; counted: number; variance: number; reason: string | null } }, by: string) {
+    const printer = await receiptPrinter(c);
+    const site = await siteDetails(c);
+    const body = readTicket({ site: site.name, kind, by, at: new Date(), totals: totals as never, language: printer.language, columns: printer.columns, ...extra });
+    await c.query(`insert into print_job (site_id, printer_id, kind, body) values (app_site(), $1, 'report', $2)`, [printer.id, body]);
+  }
+
+  app.post('/v1/reports/x/print', async (req) => withTx(pool, ctxOf(req), async (c) => {
+    const t = (await c.query('select x_read() as t')).rows[0].t;
+    await printRead(c, 'X', t, {}, req.staff!.name);
+    return { printed: true };
+  }));
+
+  // Z read: closes the day. Managers only, every bill closed, cash counted.
+  app.post('/v1/reports/z', async (req) => {
+    const b = z.object({ countedPence: z.number().int().min(0).max(100_000_000), reason: z.string().trim().max(200).optional() }).strict().parse(req.body);
+    return withTx(pool, ctxOf(req), async (c) => {
+      const id = (await c.query<{ id: string }>('select make_z_report($1, $2) as id', [b.countedPence, b.reason ?? null])).rows[0]!.id;
+      const zr = (await c.query(`select * from z_report where id = $1`, [id])).rows[0];
+      let printed = true;
+      try {
+        await c.query('savepoint print');
+        await printRead(c, 'Z', zr.totals, { number: zr.number, cash: { expected: zr.cash_expected, counted: zr.cash_counted, variance: zr.variance, reason: zr.variance_reason } }, req.staff!.name);
+      } catch {
+        await c.query('rollback to savepoint print');
+        printed = false; // no receipt printer: the Z read still stands
+      }
+      return { ...zr, printed };
+    });
+  });
+
+  app.get('/v1/reports/z', async (req) => withTx(pool, ctxOf(req), async (c) => ({
+    reports: (await c.query(`select id, number, from_at, to_at, (totals->>'total_pence')::int as total_pence, cash_expected, cash_counted, variance
+                               from z_report order by number desc limit 10`)).rows,
+  })));
 
   // Lets tills warn staff when tickets are not printing.
   app.get('/v1/printers/status', async (req) => withTx(pool, ctxOf(req), async (c) => {

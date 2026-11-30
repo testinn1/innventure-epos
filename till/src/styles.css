@@ -160,3 +160,15 @@ button.row.service { width: 100%; background: transparent; border: 0; padding: 0
 .size-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 .size { height: 84px; border-radius: 12px; border: 1px solid var(--line); background: var(--raised); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; }
 .size-name { font-size: 20px; font-weight: 700; }
+.toast.ok { background: #1F3326; border-color: #2E5A3C; color: #BDEACB; }
+.ok-note { background: #1F3326; border: 1px solid #2E5A3C; color: #BDEACB; padding: 10px 12px; border-radius: 10px; font-weight: 600; }
+.dialog.reports { width: 720px; }
+.reports-head { display: flex; justify-content: space-between; align-items: center; }
+.figures { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.fig { background: var(--raised); border: 1px solid var(--line); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 4px; }
+.fig span { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+.fig b { font-size: 20px; font-variant-numeric: tabular-nums; }
+.fig.big { grid-column: span 4; }
+.fig.big b { font-size: 34px; color: var(--accent); }
+.zcash { background: var(--raised); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; font-variant-numeric: tabular-nums; }
+.zcash .bad { color: var(--danger); }

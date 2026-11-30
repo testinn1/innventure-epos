@@ -67,3 +67,119 @@ export function testTicket(info: TicketInfo, printerName: string): Buffer {
     .text('1234567890'.repeat(Math.ceil(info.columns / 10)).slice(0, info.columns));
   return d.rule().cut().build();
 }
+
+// ------------------------------------------------------------------ receipts
+
+const gbp = (p: number) => `${p < 0 ? '-' : ''}£${(Math.abs(p) / 100).toFixed(2)}`;
+const dateTime = (d: Date) => d.toLocaleString('en-GB', { timeZone: 'Europe/London', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+export interface ReceiptSite { name: string; legal_name: string | null; address: string | null; phone: string | null; vat_number: string | null; receipt_footer: string | null }
+export interface ReceiptLine { qty: number; name: string; total_pence: number; vat_code: string; vat_rate_bp: number }
+export interface ReceiptData {
+  site: ReceiptSite; table: string; server: string; at: Date; final: boolean; orderRef: string;
+  lines: ReceiptLine[]; itemsPence: number; servicePence: number; serviceBp: number; totalPence: number;
+  payments: { tender: string; amount_pence: number; change_pence: number }[];
+  language: Language; columns: number;
+}
+
+/** VAT per rate, worked out on the total at each rate (the same way as the Z read). */
+export function vatSummary(lines: ReceiptLine[]) {
+  const by = new Map<string, { code: string; rate_bp: number; gross: number }>();
+  for (const l of lines) {
+    const k = `${l.vat_code}:${l.vat_rate_bp}`;
+    const v = by.get(k) ?? { code: l.vat_code, rate_bp: l.vat_rate_bp, gross: 0 };
+    v.gross += l.total_pence;
+    by.set(k, v);
+  }
+  return [...by.values()].sort((a, b) => b.rate_bp - a.rate_bp).map((v) => {
+    const vat = Math.round(v.gross * v.rate_bp / (10000 + v.rate_bp));
+    return { ...v, vat, net: v.gross - vat };
+  });
+}
+
+const rateLabel = (code: string, bp: number) => code === 'NA' ? 'No VAT' : `${(bp / 100).toFixed(bp % 100 ? 1 : 0)}%`;
+
+/** A bill before paying, or a VAT receipt once paid. */
+export function receiptTicket(r: ReceiptData): Buffer {
+  const d = new Doc(r.columns, r.language);
+  const w = r.columns;
+  d.align('centre').bold(true).big(true).text(r.site.name, { width: Math.floor(w / 2) }).big(false).bold(false);
+  if (r.site.legal_name && r.site.legal_name !== r.site.name) d.text(r.site.legal_name);
+  if (r.site.address) d.text(r.site.address);
+  if (r.site.phone) d.text(`Tel ${r.site.phone}`);
+  if (r.final && r.site.vat_number) d.text(`VAT No. ${r.site.vat_number}`);
+  d.align('left').rule().pair(r.table, dateTime(r.at)).pair(`Served by ${r.server}`, r.orderRef).rule();
+
+  // Codes against each line show its VAT rate, as the summary below explains.
+  const summary = vatSummary(r.lines);
+  const letter = new Map(summary.map((v, i) => [`${v.code}:${v.rate_bp}`, String.fromCharCode(65 + i)]));
+  for (const l of r.lines) {
+    const right = `${gbp(l.total_pence)} ${letter.get(`${l.vat_code}:${l.vat_rate_bp}`)}`;
+    const left = `${l.qty} ${l.name}`;
+    if (left.length + right.length + 1 <= w) d.pair(left, right);
+    else d.hanging(`${l.qty} `, l.name).pair('', right);
+  }
+  d.rule().pair('Items', gbp(r.itemsPence));
+  if (r.servicePence > 0) d.pair(`Service charge ${r.serviceBp / 100}% (optional)`, gbp(r.servicePence));
+  d.bold(true).tall(true).pair(r.final ? 'TOTAL PAID' : 'TOTAL TO PAY', gbp(r.totalPence)).tall(false).bold(false);
+  for (const p of r.payments) {
+    d.pair(p.tender === 'card' ? 'Card' : 'Cash', gbp(p.amount_pence + p.change_pence));
+    if (p.change_pence > 0) d.pair('Change', gbp(p.change_pence));
+  }
+  d.rule().text('VAT summary');
+  for (const v of summary) {
+    d.pair(`${letter.get(`${v.code}:${v.rate_bp}`)} ${rateLabel(v.code, v.rate_bp)} on ${gbp(v.gross)}`, `VAT ${gbp(v.vat)}`);
+  }
+  if (r.servicePence > 0) d.text('Service charge is optional and has no VAT.');
+  if (!r.final) d.feed(1).align('centre').bold(true).text('This is not a VAT receipt').bold(false).align('left');
+  if (r.site.receipt_footer) d.feed(1).align('centre').text(r.site.receipt_footer).align('left');
+  return d.cut().build();
+}
+
+// ------------------------------------------------------------------ X and Z reads
+
+interface Totals {
+  from: string; to: string; bills: number; items_pence: number; service_pence: number; total_pence: number;
+  by_course: { course: string; qty: number; pence: number }[]; by_category: { category: string; qty: number; pence: number }[];
+  vat: { code: string; rate_bp: number; gross_pence: number; vat_pence: number; net_pence: number }[];
+  payments: { tender: string; count: number; pence: number }[]; cash_pence: number;
+  voids: { count: number; pence: number }; service_removed: number; no_sales: number; open_bills: number;
+}
+export interface ReadData {
+  site: string; kind: 'X' | 'Z'; number?: number; by: string; at: Date; totals: Totals;
+  cash?: { expected: number; counted: number; variance: number; reason: string | null };
+  language: Language; columns: number;
+}
+
+export function readTicket(r: ReadData): Buffer {
+  const d = new Doc(r.columns, r.language);
+  const t = r.totals;
+  const from = dateTime(new Date(t.from));
+  d.align('centre').big(true).bold(true).text(r.kind === 'Z' ? `Z READ ${r.number}` : 'X READ', { width: Math.floor(r.columns / 2) })
+    .big(false).text(r.site).bold(false).text(`${from} to ${dateTime(new Date(t.to))}`).align('left')
+    .pair(`By ${r.by}`, dateTime(r.at)).rule('=');
+  d.bold(true).pair('Total takings', gbp(t.total_pence)).bold(false)
+    .pair('  Items', gbp(t.items_pence)).pair('  Service charge', gbp(t.service_pence))
+    .pair('Bills', String(t.bills)).pair('Average bill', t.bills ? gbp(Math.round(t.total_pence / t.bills)) : gbp(0)).rule();
+  d.bold(true).text('Payments').bold(false);
+  for (const p of t.payments) d.pair(`  ${p.tender === 'card' ? 'Card' : 'Cash'} (${p.count})`, gbp(p.pence));
+  d.rule().bold(true).text('VAT').bold(false);
+  for (const v of t.vat) d.pair(`  ${rateLabel(v.code, v.rate_bp)} on ${gbp(v.gross_pence)}`, gbp(v.vat_pence));
+  d.pair('  Net of VAT', gbp(t.vat.reduce((s, v) => s + v.net_pence, 0))).rule();
+  d.bold(true).text('Sales by course').bold(false);
+  for (const c of t.by_course) d.pair(`  ${(LABEL[c.course] ?? c.course).toLowerCase().replace(/^./, (x) => x.toUpperCase())} (${c.qty})`, gbp(c.pence));
+  d.rule().bold(true).text('Sales by category').bold(false);
+  for (const c of t.by_category) d.pair(`  ${c.category} (${c.qty})`, gbp(c.pence));
+  d.rule().bold(true).text('Controls').bold(false)
+    .pair('  Voids', `${t.voids.count}  ${gbp(t.voids.pence)}`)
+    .pair('  Service charge removed', String(t.service_removed))
+    .pair('  No sales', String(t.no_sales));
+  if (r.kind === 'X' && t.open_bills) d.pair('  Open bills now', String(t.open_bills));
+  if (r.cash) {
+    d.rule('=').bold(true).text('Cash').bold(false)
+      .pair('  Cash taken', gbp(r.cash.expected)).pair('  Cash counted', gbp(r.cash.counted))
+      .bold(true).pair('  Difference', gbp(r.cash.variance)).bold(false);
+    if (r.cash.reason) d.hanging('  Reason: ', r.cash.reason);
+  }
+  return d.rule('=').cut().build();
+}
