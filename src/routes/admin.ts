@@ -181,6 +181,7 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
 
   const ProductBody = z.object({
     name: z.string().trim().min(1).max(80), category: z.string().trim().max(60).nullable().optional(),
+    measure: z.string().trim().max(30).nullable().optional(),
     vat: z.enum(['STD', 'ZERO', 'NA', 'RED']), course: Course, station: Station, masterPricePence: Pence,
     serviceChargeExempt: z.boolean().default(false), active: z.boolean().default(true),
   }).strict();
@@ -189,9 +190,9 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
     const b = ProductBody.extend({ plu: z.number().int().min(1).max(999_999_999) }).parse(req.body);
     return asAdmin(req, async (c) => {
       await c.query(
-        `insert into product (plu, name, category, vat_code_id, default_course, station, master_price_pence, service_charge_exempt, active)
-         select $1, $2, $3, id, $5, $6, $7, $8, $9 from vat_code where code = $4`,
-        [b.plu, b.name, b.category ?? null, b.vat, b.course, b.station, b.masterPricePence, b.serviceChargeExempt, b.active]);
+        `insert into product (plu, name, category, vat_code_id, default_course, station, master_price_pence, service_charge_exempt, active, measure)
+         select $1, $2, $3, id, $5, $6, $7, $8, $9, $10 from vat_code where code = $4`,
+        [b.plu, b.name, b.category ?? null, b.vat, b.course, b.station, b.masterPricePence, b.serviceChargeExempt, b.active, b.measure || null]);
       return { plu: b.plu };
     });
   });
@@ -202,8 +203,9 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
     return asAdmin(req, async (c) => {
       const r = await c.query(
         `update product set name = $2, category = $3, vat_code_id = (select id from vat_code where code = $4),
-                default_course = $5, station = $6, master_price_pence = $7, service_charge_exempt = $8, active = $9
-          where plu = $1`, [plu, b.name, b.category ?? null, b.vat, b.course, b.station, b.masterPricePence, b.serviceChargeExempt, b.active]);
+                default_course = $5, station = $6, master_price_pence = $7, service_charge_exempt = $8, active = $9,
+                measure = $10
+          where plu = $1`, [plu, b.name, b.category ?? null, b.vat, b.course, b.station, b.masterPricePence, b.serviceChargeExempt, b.active, b.measure || null]);
       if (!r.rowCount) throw new HttpError(404, 'not_found', 'No product with that PLU');
       return { ok: true };
     });

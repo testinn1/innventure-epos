@@ -65,16 +65,16 @@ function ProductEditor({ plu, onClose, onSignedOut }: { plu: number | null; onCl
   const act = useAction(onSignedOut);
   const [form, setForm] = useState<Record<string, string | boolean> | null>(null);
   const p = detail.data?.product;
-  const f = form ?? (p ? { plu: String(p.plu), name: p.name, category: p.category ?? '', vat: p.vat, course: p.course, station: p.station,
+  const f = form ?? (p ? { plu: String(p.plu), name: p.name, category: p.category ?? '', measure: p.measure ?? '', vat: p.vat, course: p.course, station: p.station,
     master: (p.master_price_pence / 100).toFixed(2), exempt: p.service_charge_exempt, active: p.active }
-    : plu === null ? { plu: '', name: '', category: '', vat: 'STD', course: 'large', station: 'kitchen', master: '', exempt: false, active: true } : null);
+    : plu === null ? { plu: '', name: '', category: '', measure: '', vat: 'STD', course: 'large', station: 'kitchen', master: '', exempt: false, active: true } : null);
   if (!f) return <Modal title="Loading…" onClose={onClose}><div /></Modal>;
   const set = (k: string, v: string | boolean) => setForm({ ...f, [k]: v });
 
   const save = () => act.run(async () => {
     const master = toPence(String(f.master));
     if (master === null) throw new Error('Enter a price like 12.50');
-    const body = { name: f.name, category: f.category || null, vat: f.vat, course: f.course, station: f.station,
+    const body = { name: f.name, category: f.category || null, measure: f.measure || null, vat: f.vat, course: f.course, station: f.station,
       masterPricePence: master, serviceChargeExempt: f.exempt, active: f.active };
     if (plu === null) await adminCall('POST', '/products', { ...body, plu: Number(f.plu) });
     else await adminCall('POST', `/products/${plu}`, body);
@@ -87,6 +87,7 @@ function ProductEditor({ plu, onClose, onSignedOut }: { plu: number | null; onCl
         {plu === null && <label>PLU<input inputMode="numeric" value={String(f.plu)} onChange={(e) => set('plu', e.target.value.replace(/\D/g, ''))} /></label>}
         <label className="wide">Name<input value={String(f.name)} maxLength={80} onChange={(e) => set('name', e.target.value)} /></label>
         <label>Category<input value={String(f.category)} maxLength={60} onChange={(e) => set('category', e.target.value)} /></label>
+        <label>Size (e.g. 175ml, Pint, Bottle)<input value={String(f.measure)} maxLength={30} onChange={(e) => set('measure', e.target.value)} /></label>
         <label>Master price (£)<input inputMode="decimal" value={String(f.master)} onChange={(e) => set('master', e.target.value)} /></label>
         <label>Course<select value={String(f.course)} onChange={(e) => set('course', e.target.value)}>
           {Object.entries(COURSE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>

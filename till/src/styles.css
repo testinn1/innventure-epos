@@ -153,3 +153,10 @@ button.row.service { width: 100%; background: transparent; border: 0; padding: 0
 .cats { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px 0; }
 .cat { height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); font-size: 13px; font-weight: 600; color: var(--muted); }
 .cat.on { border-color: var(--accent); color: var(--text); background: var(--raised); }
+
+.product.sizes { border-color: #4A4030; }
+.product.sizes .pprice { color: var(--accent); }
+.sizes-dialog { width: 560px; }
+.size-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.size { height: 84px; border-radius: 12px; border: 1px solid var(--line); background: var(--raised); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; }
+.size-name { font-size: 20px; font-weight: 700; }

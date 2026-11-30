@@ -17,6 +17,22 @@ type Modal =
   | { kind: 'done'; change: number; total: number }
   | null;
 
+interface Tile { key: string; name: string; items: MenuItem[] }
+
+/** One button per drink or dish; its sizes (125ml, 175ml, Bottle...) share it, cheapest first. */
+function tiles(items: MenuItem[]): Tile[] {
+  const by = new Map<string, Tile>();
+  for (const i of items) {
+    const key = i.measure ? i.group_key : `p${i.plu}`;
+    const t = by.get(key) ?? { key, name: i.base_name, items: [] };
+    t.items.push(i);
+    by.set(key, t);
+  }
+  return [...by.values()]
+    .map((t) => ({ ...t, items: t.items.sort((a, b) => a.price_pence - b.price_pence) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 const SERVICE_REASONS = ['Guest asked to remove it', 'Slow service', 'Complaint', 'Staff or family'];
 const VOID_REASONS = ['Rung in twice', 'Customer changed mind', 'Wrong item', 'Item not available', 'Complaint'];
 
@@ -26,6 +42,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   const [order, setOrder] = useState<Order | null>(null);
   const [tab, setTab] = useState<MenuItem['course']>('drinks');
   const [category, setCategory] = useState<string | null>(null);
+  const [sizes, setSizes] = useState<Tile | null>(null);
   const [modal, setModal] = useState<Modal>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -130,12 +147,18 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
           </nav>
         )}
         <div className="grid">
-          {menu.filter((i) => i.course === tab && (categories.length <= 1 || i.category === activeCategory)).map((i) => (
-            <button key={i.plu} className="product" disabled={busy || order?.status === 'closed'} onClick={() => add(i)}>
-              <span className="pname">{i.name}</span>
-              <span className="pprice">{money(i.price_pence)}</span>
-            </button>
-          ))}
+          {tiles(menu.filter((i) => i.course === tab && (categories.length <= 1 || i.category === activeCategory))).map((t) =>
+            t.items.length === 1 ? (
+              <button key={t.key} className="product" disabled={busy || order?.status === 'closed'} onClick={() => add(t.items[0]!)}>
+                <span className="pname">{t.items[0]!.name}</span>
+                <span className="pprice">{money(t.items[0]!.price_pence)}</span>
+              </button>
+            ) : (
+              <button key={t.key} className="product sizes" disabled={busy || order?.status === 'closed'} onClick={() => setSizes(t)}>
+                <span className="pname">{t.name}</span>
+                <span className="pprice">{t.items.length} sizes · from {money(t.items[0]!.price_pence)}</span>
+              </button>
+            ))}
         </div>
       </main>
 
@@ -175,6 +198,23 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
           </button>
         </div>
       </section>
+
+      {sizes && (
+        <div className="overlay" onClick={() => setSizes(null)}>
+          <div className="dialog sizes-dialog" onClick={(e) => e.stopPropagation()}>
+            <div className="pin-title">{sizes.name}</div>
+            <div className="size-grid">
+              {sizes.items.map((i) => (
+                <button key={i.plu} className="size" disabled={busy} onClick={() => { setSizes(null); add(i); }}>
+                  <span className="size-name">{i.measure ?? i.name}</span>
+                  <span className="pprice">{money(i.price_pence)}</span>
+                </button>
+              ))}
+            </div>
+            <button className="btn wide" onClick={() => setSizes(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
 
       {toast && <div className="toast" role="alert" onClick={() => setToast(null)}>{toast}</div>}
 
