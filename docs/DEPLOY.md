@@ -22,7 +22,8 @@ Europe, with two services:
 | `PIN_PEPPER` | 48 random bytes, base64 (changing it invalidates every PIN) |
 | `DEVICE_TOKEN_PEPPER` | 48 random bytes, base64 (changing it un-enrols every device) |
 
-Generate: `node -e "console.log(require('crypto').randomBytes(48).toString('base64'))"`.
+Generate the four secrets on your own PC with `tools/new-secrets.ps1` (Windows) and paste them
+into the Raw Editor, so they never pass through anything else.
 Mark them all as sealed in Railway so they cannot be read back from the dashboard, and keep a
 copy of the two peppers in Innventure's password manager: losing them means re-issuing
 every PIN and re-enrolling every device.
