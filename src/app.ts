@@ -18,6 +18,8 @@ import { hubRoutes } from './routes/hub.js';
 import { kitchenRoutes } from './routes/kitchen.js';
 import { orderRoutes } from './routes/orders.js';
 
+declare module 'fastify' { interface FastifyInstance { cardSweep: (idle?: number) => Promise<number> } }
+
 export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo | null } = {}) {
   const app = Fastify({
     bodyLimit: 32 * 1024,
@@ -83,7 +85,10 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo |
     }
   });
   await app.register(authRoutes, { cfg, pool, auth });
-  await app.register(orderRoutes, { pool, auth, dojo, cardTestMode: dojoTestMode(cfg) });
+  // Lets the server (and tests) run the card check on demand.
+  const hooks: { cardSweep?: (idle?: number) => Promise<number> } = {};
+  app.decorate('cardSweep', (idle?: number) => hooks.cardSweep?.(idle) ?? Promise.resolve(0));
+  await app.register(orderRoutes, { pool, auth, dojo, cardTestMode: dojoTestMode(cfg), cardCheckSeconds: cfg.CARD_CHECK_SECONDS, hooks });
   await app.register(kitchenRoutes, { pool, auth });
   await app.register(hubRoutes, { pool, auth });
   await app.register(adminRoutes, { cfg, pool, dojo });

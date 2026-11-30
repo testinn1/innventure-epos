@@ -20,6 +20,10 @@ wherever possible, so it still holds if the API itself is compromised. Every one
 | Use one real card payment to settle two bills | A Dojo payment id can be used once, ever, and each card attempt names its bill. | `payment_provider_ref_once` index, `card_attempt` |
 | Turn a declined card into an approved one | A card attempt's bill, amount, till and Dojo ids can never be edited, a finished attempt can never change, and attempts cannot be deleted. | `card_attempt_before` trigger |
 | Pay a bill twice while the card machine is busy | Only one card payment can be in progress on a bill, and nothing else can pay it meanwhile. If the bill changes and the card would overpay it, the card is refunded at once and nothing is recorded. | `card_attempt_one_live` index, `src/routes/cards.ts` |
+| Record a card as paid when Dojo lost touch with the machine | The bill stays blocked while the payment is in doubt. The server keeps asking Dojo and records it if Dojo shows it captured. Otherwise only a manager (their own PIN) can confirm it from the machine's screen or slip, journaled with the Dojo payment id for reconciliation. | `card_attempt_before`, `card.manager_confirmed` |
+| Pocket a card tip as takings, or the reverse | Tips added on the machine are read from Dojo's total and stored apart from the bill; the X and Z reads show them separately. | `payment.gratuity_pence` |
+| Lose a card payment because a till was closed mid-payment | The server checks unfinished card payments with Dojo itself every 15 seconds. | `card_attempts_to_check`, `src/routes/cards.ts` |
+| Refund money that was never paid, or refund twice | Refunds only on closed bills, never more than is left on that payment, always approved by a manager's own PIN, card refunds go back to the same card through Dojo, and refunds can never be edited or deleted. Failed card refunds are kept but do not count. Cash refunds reduce the cash expected on the Z read. | `refund_before`, `journal_refund`, `trading_totals` |
 | Point a till at someone else's card machine | Only managers can link a machine, only machines on Innventure's Dojo account are accepted, and every change is journaled. | `device_admin_update`, `journal_device` |
 | Change a closed bill | Closed orders, their lines and payments are frozen. | triggers |
 | Quietly drop the service charge | Service charge is set from the site when a table bill opens. It can only be removed, never edited or raised, and removal needs a reason and supervisor approval, journaled with both names. | `guest_order_before_update` |
@@ -114,10 +118,10 @@ an append-only journal.
 
 ## Still to do before live use
 
-1. Dojo: final check against Dojo's sandbox with Innventure's test keys; card refunds to
-   guests as separate, approved, journaled records.
+1. Dojo: final check against Dojo's sandbox with Innventure's test keys; Dojo webhook as a
+   second backstop; daily reconciliation of Dojo settlements against card payments and refunds.
 2. Off-database copy of daily journal hashes (above).
-3. Refunds, discounts, comps and staff meals, each with approval rules and limits per role.
+3. Discounts, comps and staff meals, each with approval rules and limits per role.
 4. Cash-up: expected versus counted cash per drawer, with variances journaled.
 5. Reports that surface patterns: voids, no-sales and discounts by staff member and shift.
 6. Session revocation list (to end a session before it expires, e.g. on clock-out).

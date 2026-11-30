@@ -150,6 +150,7 @@ interface Totals {
   by_course: { course: string; qty: number; pence: number }[]; by_category: { category: string; qty: number; pence: number }[];
   vat: { code: string; rate_bp: number; gross_pence: number; vat_pence: number; net_pence: number }[];
   payments: { tender: string; count: number; pence: number }[]; cash_pence: number;
+  refunds?: { tender: string; count: number; pence: number }[]; refunds_pence?: number; gratuity_pence?: number;
   voids: { count: number; pence: number }; service_removed: number; no_sales: number; open_bills: number;
 }
 export interface ReadData {
@@ -170,6 +171,10 @@ export function readTicket(r: ReadData): Buffer {
     .pair('Bills', String(t.bills)).pair('Average bill', t.bills ? gbp(Math.round(t.total_pence / t.bills)) : gbp(0)).rule();
   d.bold(true).text('Payments').bold(false);
   for (const p of t.payments) d.pair(`  ${p.tender === 'card' ? 'Card' : 'Cash'} (${p.count})`, gbp(p.pence));
+  for (const p of t.refunds ?? []) d.pair(`  Refunds ${p.tender === 'card' ? 'card' : 'cash'} (${p.count})`, `-${gbp(p.pence)}`);
+  if (t.refunds_pence) d.bold(true).pair('Net takings', gbp(t.total_pence - t.refunds_pence)).bold(false);
+  if (t.gratuity_pence) d.pair('  Card tips (not takings)', gbp(t.gratuity_pence));
+  d.pair('  Cash expected in drawer', gbp(t.cash_pence));
   d.rule().bold(true).text('VAT').bold(false);
   for (const v of t.vat) d.pair(`  ${rateLabel(v.code, v.rate_bp)} on ${gbp(v.gross_pence)}`, gbp(v.vat_pence));
   d.pair('  Net of VAT', gbp(t.vat.reduce((s, v) => s + v.net_pence, 0))).rule();

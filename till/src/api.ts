@@ -3,8 +3,8 @@ const DEVICE_KEY = 'epos.device';
 
 export interface Device { deviceId: string; siteId: number; name: string; deviceToken: string; kind?: 'till' | 'kitchen'; station?: 'kitchen' | 'bar' | null }
 export interface Me { staff: { id: number; name: string; role: Role }; device: { name: string }; site: { code: string; name: string }; card?: { available: boolean; testMode: boolean } }
-export interface CardAttempt { id: string; status: 'started' | 'signature' | 'approved' | 'declined' | 'cancelled' | 'failed'; amount_pence: number; detail: string | null }
-export interface CardResult { attempt: CardAttempt; order?: Order }
+export interface CardAttempt { id: string; status: 'started' | 'signature' | 'unknown' | 'approved' | 'declined' | 'cancelled' | 'failed'; amount_pence: number; detail: string | null; prompt?: string | null }
+export interface CardResult { attempt: CardAttempt; order?: Order; notice?: string }
 export type Role = 'team' | 'supervisor' | 'manager' | 'admin';
 export type Course = 'none' | 'drinks' | 'small' | 'large' | 'dessert';
 export interface MenuItem { plu: number; name: string; price_pence: number; course: Course; category: string; measure: string | null; base_name: string; group_key: string }
@@ -13,10 +13,12 @@ export interface Line {
   course: Course; note: string | null; status: 'active' | 'voided'; void_reason: string | null;
   sent_at: string | null; away_at: string | null; service_charge_exempt: boolean;
 }
-export interface Payment { id: string; tender: 'cash' | 'card'; amount_pence: number; change_pence: number }
+export interface Payment { id: string; tender: 'cash' | 'card'; amount_pence: number; change_pence: number; gratuity_pence?: number; refunded_pence?: number; taken_at?: string }
+export interface Refund { id: string; payment_id: string; tender: 'cash' | 'card'; amount_pence: number; reason: string; status: 'pending' | 'done' | 'failed'; detail: string | null; created_at: string }
+export interface ClosedSummary { id: string; order_type: string; table_label: string | null; closed_at: string; due_pence: number; refunded_pence: number }
 export interface Order {
   id: string; order_type: 'table' | 'bar' | 'takeaway'; table_label: string | null; status: 'open' | 'closed';
-  due_pence: number; paid_pence: number; lines: Line[]; payments: Payment[];
+  due_pence: number; paid_pence: number; lines: Line[]; payments: Payment[]; refunds?: Refund[];
   items_pence: number; service_pence: number; service_charge_bp: number; service_removed_reason: string | null;
   next_course: FoodCourse | null;
 }
@@ -51,6 +53,7 @@ export interface Totals {
   from: string; to: string; bills: number; items_pence: number; service_pence: number; total_pence: number;
   vat: { code: string; rate_bp: number; gross_pence: number; vat_pence: number }[];
   payments: { tender: string; count: number; pence: number }[]; cash_pence: number;
+  refunds?: { tender: string; count: number; pence: number }[]; refunds_pence?: number; gratuity_pence?: number;
   voids: { count: number; pence: number }; service_removed: number; no_sales: number; open_bills: number;
   by_category: { category: string; qty: number; pence: number }[];
 }
@@ -133,6 +136,11 @@ export const api = {
   cardStart: (orderId: string, amountPence: number) => call<CardResult>('POST', `/v1/orders/${orderId}/card`, { amountPence }),
   cardStatus: (attemptId: string) => call<CardResult>('GET', `/v1/card/${attemptId}`),
   cardCancel: (attemptId: string) => call<CardResult>('POST', `/v1/card/${attemptId}/cancel`),
+  cardConfirmPaid: (attemptId: string, approverPin?: string) => call<CardResult>('POST', `/v1/card/${attemptId}/confirm-paid`, approverPin ? { approverPin } : {}),
+  cardNotPaid: (attemptId: string) => call<CardResult>('POST', `/v1/card/${attemptId}/not-paid`),
+  closedOrders: () => call<{ orders: ClosedSummary[] }>('GET', '/v1/orders/closed'),
+  refund: (orderId: string, p: { paymentId: string; amountPence: number; reason: string; approverPin?: string }) =>
+    call<{ order: Order; refundId: string; notice?: string }>('POST', `/v1/orders/${orderId}/refunds`, p),
   cardSignature: (attemptId: string, accepted: boolean) => call<CardResult>('POST', `/v1/card/${attemptId}/signature`, { accepted }),
   editLine: (orderId: string, lineId: string, change: { course?: Course; note?: string }) =>
     call<Order>('POST', `/v1/orders/${orderId}/lines/${lineId}`, change),

@@ -180,3 +180,16 @@ button.row.service { width: 100%; background: transparent; border: 0; padding: 0
 .spinner { width: 44px; height: 44px; margin: 4px auto; border-radius: 50%; border: 4px solid rgba(127,127,127,.25); border-top-color: currentColor; animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
+
+/* Recent bills and refunds */
+.dialog.recent { width: min(720px, 94vw); display: flex; flex-direction: column; gap: 12px; }
+.recent-list { display: flex; flex-direction: column; gap: 6px; max-height: 56vh; overflow: auto; }
+.recent-row { display: grid; grid-template-columns: 1.2fr 1.4fr auto 90px; gap: 12px; align-items: center; text-align: left;
+  padding: 12px 14px; border-radius: 10px; border: 1px solid rgba(127,127,127,.25); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.recent-row:hover { background: rgba(127,127,127,.12); }
+.refunded { color: #f87171; text-align: right; }
+.recent-bill { display: flex; flex-direction: column; gap: 8px; }
+.recent-lines { max-height: 32vh; overflow: auto; }
+.recent-bill .row, .pay-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.dialog.refund { width: min(680px, 94vw); display: flex; flex-direction: column; gap: 12px; }
+.card-prompt { font-size: 18px; }

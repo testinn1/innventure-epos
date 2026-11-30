@@ -23,6 +23,7 @@ const schema = z.object({
   DOJO_SOFTWARE_HOUSE_ID: z.string().trim().min(1).max(100).optional(),
   DOJO_RESELLER_ID: z.string().trim().min(1).max(100).optional(),
   DOJO_API_URL: z.url().default('https://api.dojo.tech'),
+  CARD_CHECK_SECONDS: z.coerce.number().int().min(0).max(600).default(15),
   DOJO_API_VERSION: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default('2026-02-27'),
 });
 

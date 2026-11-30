@@ -20,5 +20,6 @@ export const testEnv = {
   DEVICE_TOKEN_PEPPER: process.env.T_DEVICE ?? k(),
   ALLOWED_ORIGINS: 'http://localhost:5173',
   RATE_LIMIT_SCALE: '100',
+  CARD_CHECK_SECONDS: '0',
   ADMIN_SETUP_CODE: 'test-setup-code-0123456789abcdef',
 };

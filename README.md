@@ -13,7 +13,7 @@ Deploying on Railway: [docs/DEPLOY.md](docs/DEPLOY.md)
 - Nine sites, VAT codes with dated rates, PLUs with per-site names and prices
 - Till enrolment, PIN sign-in with lockout, sessions tied to the till
 - Open an order, add items (price always from the back office), void with manager approval,
-  cash and Dojo card machine payments (split bills, signature checks), close only when fully paid, no-sale with approval
+  cash and Dojo card machine payments (split bills, signature checks, tips, payments in doubt), manager-approved refunds, close only when fully paid, no-sale with approval
 - Hash-chained, append-only journal of every sale step, with a verify check
 - One open bill per table, enforced by the database
 - Courses: send the whole check, drinks and the first food course go straight away, later

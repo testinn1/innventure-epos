@@ -6,6 +6,7 @@ import { withTx, type ActorContext } from '../db/pool.js';
 import { HttpError } from '../lib/errors.js';
 import type { Dojo } from '../payments/dojo.js';
 import { cardRoutes } from './cards.js';
+import { refundRoutes } from './refunds.js';
 import { queueTickets } from '../print/queue.js';
 import { readTicket, receiptTicket } from '../print/tickets.js';
 
@@ -59,7 +60,7 @@ function ctxOf(req: FastifyRequest): ActorContext {
   return { siteId: req.device!.siteId, deviceId: req.device!.id, staffId: req.staff!.id };
 }
 
-export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; auth: Auth; dojo: Dojo | null; cardTestMode: boolean }) {
+export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; auth: Auth; dojo: Dojo | null; cardTestMode: boolean; cardCheckSeconds: number; hooks?: { cardSweep?: (idle?: number) => Promise<number> } }) {
   const { pool, auth, dojo } = opts;
   app.addHook('preHandler', auth.staffHook);
 
@@ -70,6 +71,19 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
     if (!pin) throw new HttpError(403, 'approval_needed', 'A supervisor or manager needs to approve this');
     const approver = await auth.staffByPin(c, pin, req.device!.siteId);
     if (!approver || approver.id === me.id || !roleAtLeast(approver.role, 'supervisor')) {
+      await c.query(`select journal_app_event('approval.refused', $1)`, [{ path: req.routeOptions.url }]);
+      throw new HttpError(403, 'approval_refused', 'That PIN cannot approve this');
+    }
+    return approver.id;
+  }
+
+  /** Refunds and confirming card payments by hand need a manager: the signed-in one, or their PIN. */
+  async function managerFor(c: pg.PoolClient, req: FastifyRequest, pin: string | undefined): Promise<number> {
+    const me = req.staff!;
+    if (roleAtLeast(me.role, 'manager')) return me.id;
+    if (!pin) throw new HttpError(403, 'approval_needed', 'A manager needs to approve this');
+    const approver = await auth.staffByPin(c, pin, req.device!.siteId);
+    if (!approver || approver.id === me.id || !roleAtLeast(approver.role, 'manager')) {
       await c.query(`select journal_app_event('approval.refused', $1)`, [{ path: req.routeOptions.url }]);
       throw new HttpError(403, 'approval_refused', 'That PIN cannot approve this');
     }
@@ -90,13 +104,26 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
          from order_line where order_id = $1 order by added_at, id`, [id]);
     const payments = await c.query(
       `select id, tender, amount_pence, tendered_pence, tendered_pence - amount_pence as change_pence,
-              provider_ref, taken_by, taken_at
+              provider_ref, gratuity_pence, taken_by, taken_at,
+              (select coalesce(sum(amount_pence), 0) from refund r where r.payment_id = payment.id and r.status <> 'failed')::int as refunded_pence
          from payment where order_id = $1 order by taken_at, id`, [id]);
+    const refunds = await c.query(
+      `select id, payment_id, tender, amount_pence, reason, status, detail, approved_by, created_at
+         from refund where order_id = $1 order by created_at`, [id]);
     const next = await c.query<{ course: string }>(NEXT_HELD_SQL, [id]);
-    return { ...o.rows[0], next_course: next.rows[0]?.course ?? null, lines: lines.rows, payments: payments.rows };
+    return { ...o.rows[0], next_course: next.rows[0]?.course ?? null, lines: lines.rows, payments: payments.rows, refunds: refunds.rows };
   }
 
-  cardRoutes(app, { pool, dojo, ctxOf, loadOrder });
+  const cards = cardRoutes(app, { pool, dojo, ctxOf, loadOrder, managerFor });
+  refundRoutes(app, { pool, dojo, ctxOf, loadOrder, managerFor });
+
+  // If a till is closed mid-payment, the server still finds out from Dojo.
+  if (dojo && opts.cardCheckSeconds > 0) {
+    const timer = setInterval(() => { cards.sweep(app.log).catch((e) => app.log.warn(e, 'card check')); }, opts.cardCheckSeconds * 1000);
+    timer.unref();
+    app.addHook('onClose', async () => clearInterval(timer));
+  }
+  if (opts.hooks) opts.hooks.cardSweep = (idle) => cards.sweep(app.log, idle);
 
   app.get('/v1/menu', async (req) => {
     const { rows } = await pool.query(

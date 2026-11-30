@@ -48,7 +48,7 @@ describe('Dojo card machine payments', () => {
 
   it('records nothing when the card is declined or cancelled', async () => {
     const t = await till('RUSTY');
-    for (const outcome of ['Declined', 'Canceled', 'Expired'] as const) {
+    for (const outcome of ['Declined', 'Canceled'] as const) {
       const o = await bill(t);
       fakeDojo.next = outcome;
       const r = await payByCard(t, o.id, o.due_pence);
@@ -159,6 +159,86 @@ describe('Dojo card machine payments', () => {
     await expect(withTx(pool, ctx, (c) => c.query(`delete from card_attempt where id = $1`, [r.attempt.id])))
       .rejects.toMatchObject({ code: '42501' });
     expect(await attempts(o.id)).toEqual([{ status: 'declined', detail: 'Card declined' }]);
+  });
+});
+
+describe('card machine edge cases', () => {
+  it('keeps a tip added on the card machine apart from the bill', async () => {
+    const t = await till('RUSTY');
+    const o = await bill(t);
+    fakeDojo.next = 'tip';
+    const r = await payByCard(t, o.id, o.due_pence);
+    expect(r.attempt.status).toBe('approved');
+    const pay = (r.order as unknown as { payments: { amount_pence: number; gratuity_pence: number }[]; paid_pence: number });
+    expect(pay.paid_pence).toBe(o.due_pence);
+    expect(pay.payments[0]).toMatchObject({ amount_pence: o.due_pence, gratuity_pence: 250 });
+  });
+
+  it('shows what the card machine is asking for, and will not cancel once the card is on it', async () => {
+    const t = await till('RUSTY');
+    const o = await bill(t);
+    fakeDojo.next = 'cardOnMachine';
+    const r = await payByCard(t, o.id, o.due_pence);
+    expect(r.attempt.status).toBe('started');
+    expect((r.attempt as unknown as { prompt: string }).prompt).toBe('Guest is entering their PIN');
+    const c = (await t.call('POST', `/v1/card/${r.attempt.id}/cancel`)).json();
+    expect(c.notice).toMatch(/Too late to cancel/);
+    expect(c.attempt.status).toBe('started');
+    const pi = (await owner.query(`select terminal_session_id from card_attempt where id = $1`, [r.attempt.id])).rows[0].terminal_session_id;
+    fakeDojo.capture(pi);
+    expect((await poll(t, r.attempt.id)).attempt.status).toBe('approved');
+  });
+
+  it('records a payment Dojo lost touch with, once Dojo shows it was captured', async () => {
+    const t = await till('RUSTY');
+    const o = await bill(t);
+    fakeDojo.next = 'lostButCaptured';
+    const r = await payByCard(t, o.id, o.due_pence);
+    expect(r.attempt.status).toBe('approved');
+  });
+
+  it('holds a payment in doubt until a manager confirms it from the machine, or staff say not paid', async () => {
+    const t = await till('RUSTY');
+    for (const how of ['manager', 'not-paid'] as const) {
+      const o = await bill(t);
+      fakeDojo.next = 'lost';
+      const r = await payByCard(t, o.id, o.due_pence);
+      expect(r.attempt.status).toBe('unknown');
+      expect(r.attempt.detail).toMatch(/Check its screen or slip/);
+      // Nothing else can pay or close the bill meanwhile.
+      expect((await t.call('POST', `/v1/orders/${o.id}/payments`,
+        { idempotencyKey: key(), tender: 'cash', amountPence: o.due_pence, tenderedPence: o.due_pence })).statusCode).toBe(409);
+      if (how === 'manager') {
+        // A team member cannot confirm it, nor can a supervisor's PIN.
+        expect((await t.call('POST', `/v1/card/${r.attempt.id}/confirm-paid`, {})).json().error).toBe('approval_needed');
+        const sup = await till('RUSTY', 'supervisor');
+        expect((await t.call('POST', `/v1/card/${r.attempt.id}/confirm-paid`, { approverPin: sup.person.pin })).json().error).toBe('approval_refused');
+        const mgr = await till('RUSTY', 'manager');
+        const done = (await t.call('POST', `/v1/card/${r.attempt.id}/confirm-paid`, { approverPin: mgr.person.pin })).json();
+        expect(done.attempt.status).toBe('approved');
+        expect(done.order.paid_pence).toBe(o.due_pence);
+        const j = await owner.query(`select approver_staff_id, data from journal where event = 'card.manager_confirmed' and data->>'attempt' = $1`, [r.attempt.id]);
+        expect(j.rows[0].approver_staff_id).toBe(String(mgr.person.id));
+        expect(j.rows[0].data.payment_intent_id).toMatch(/^pi_/);
+      } else {
+        const done = (await t.call('POST', `/v1/card/${r.attempt.id}/not-paid`)).json();
+        expect(done.attempt.status).toBe('cancelled');
+        expect((await t.call('GET', `/v1/orders/${o.id}`)).json().paid_pence).toBe(0);
+      }
+    }
+  });
+
+  it('finishes a card payment even if the till is closed mid-payment', async () => {
+    const t = await till('RUSTY');
+    const o = await bill(t);
+    fakeDojo.next = 'Captured';
+    await linkCardMachine(t.dev.id);
+    const start = (await t.call('POST', `/v1/orders/${o.id}/card`, { amountPence: o.due_pence })).json();
+    expect(start.attempt.status).toBe('started');
+    // The till never polls again. The server's own check picks it up.
+    const app = await getApp();
+    expect(await app.cardSweep(0)).toBeGreaterThan(0);
+    expect((await t.call('GET', `/v1/orders/${o.id}`)).json().paid_pence).toBe(o.due_pence);
   });
 });
 

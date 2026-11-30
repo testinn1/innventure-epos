@@ -1,0 +1,150 @@
+import { useEffect, useState } from 'react';
+import { api, money, type ClosedSummary, type Me, type Order, type Payment } from './api';
+import { PinPad } from './PinPad';
+
+const REFUND_REASONS = ['Complaint', 'Wrong item', 'Overcharged', 'Item not available', 'Guest changed mind'];
+const TYPE: Record<string, string> = { table: 'Table', bar: 'Bar sale', takeaway: 'Takeaway' };
+
+function when(iso: string) {
+  return new Date(iso).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+/**
+ * Closed bills from the last 30 days: reprint a receipt, or refund part or all of a payment.
+ * Refunds always need a manager; card refunds go back to the same card through Dojo.
+ */
+export function RecentBills({ me, onClose, onToast }: { me: Me; onClose: () => void; onToast: (t: string) => void }) {
+  const [list, setList] = useState<ClosedSummary[] | null>(null);
+  const [order, setOrder] = useState<Order | null>(null);
+  const [refunding, setRefunding] = useState<Payment | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => { api.closedOrders().then((r) => setList(r.orders), (e: Error) => setError(e.message)); }, []);
+
+  const run = async (fn: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(true); setError(null);
+    try { await fn(); } catch (e) { setError(e instanceof Error ? e.message : 'Something went wrong'); } finally { setBusy(false); }
+  };
+
+  if (order && refunding) {
+    return <RefundPayment me={me} order={order} payment={refunding} busy={busy} error={error}
+      onCancel={() => { setRefunding(null); setError(null); }}
+      onRefund={(amountPence, reason, approverPin) => run(async () => {
+        const r = await api.refund(order.id, { paymentId: refunding.id, amountPence, reason, approverPin });
+        setOrder(r.order); setRefunding(null);
+        if (r.notice) setError(r.notice);
+        else onToast(`Refunded ${money(amountPence)}${refunding.tender === 'cash' ? ' in cash. Open the drawer with No sale if needed' : ' to the card'}. Recorded in the journal.`);
+        api.closedOrders().then((x) => setList(x.orders), () => {});
+      })} />;
+  }
+
+  return (
+    <div className="overlay">
+      <div className="dialog recent">
+        <div className="pin-title">{order ? `${order.table_label ? `Table ${order.table_label}` : TYPE[order.order_type] ?? 'Bill'} · ${money(order.due_pence)}` : 'Recent bills'}</div>
+        {error && <div className="pin-error" role="alert">{error}</div>}
+
+        {!order && (
+          <div className="recent-list">
+            {list === null && !error && <div className="muted">Loading…</div>}
+            {list?.length === 0 && <div className="muted">No closed bills in the last 30 days.</div>}
+            {list?.map((b) => (
+              <button key={b.id} className="recent-row" disabled={busy} onClick={() => run(async () => setOrder(await api.order(b.id)))}>
+                <span>{b.table_label ? `Table ${b.table_label}` : TYPE[b.order_type] ?? b.order_type}</span>
+                <span className="muted small">{when(b.closed_at)}</span>
+                <b>{money(b.due_pence)}</b>
+                {b.refunded_pence > 0 ? <span className="refunded">−{money(b.refunded_pence)}</span> : <span />}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {order && (
+          <div className="recent-bill">
+            <div className="recent-lines">
+              {order.lines.filter((l) => l.status === 'active').map((l) => (
+                <div key={l.id} className="row"><span>{l.qty} × {l.name}</span><span>{money(l.line_total_pence)}</span></div>
+              ))}
+              {order.service_pence > 0 && <div className="row muted"><span>Service charge</span><span>{money(order.service_pence)}</span></div>}
+            </div>
+            <div className="side-head">Payments</div>
+            {order.payments.map((p) => {
+              const left = p.amount_pence - (p.refunded_pence ?? 0);
+              return (
+                <div key={p.id} className="row pay-row">
+                  <span>{p.tender === 'card' ? 'Card' : 'Cash'} {money(p.amount_pence)}
+                    {p.gratuity_pence ? <span className="muted small"> + tip {money(p.gratuity_pence)}</span> : null}
+                    {p.refunded_pence ? <span className="refunded"> refunded {money(p.refunded_pence)}</span> : null}</span>
+                  <button className="btn" disabled={busy || left <= 0} onClick={() => { setError(null); setRefunding(p); }}>
+                    {left > 0 ? 'Refund' : 'Refunded'}
+                  </button>
+                </div>
+              );
+            })}
+            {(order.refunds ?? []).filter((r) => r.status === 'failed').map((r) => (
+              <div key={r.id} className="pin-error small">Card refund of {money(r.amount_pence)} failed: {r.detail}</div>
+            ))}
+            <div className="row-btns">
+              <button className="btn wide" disabled={busy} onClick={() => run(async () => { await api.printReceipt(order.id); onToast('Receipt sent to the printer.'); })}>Reprint receipt</button>
+              <button className="btn wide" onClick={() => { setOrder(null); setError(null); }}>All bills</button>
+            </div>
+          </div>
+        )}
+        <button className="btn wide" onClick={onClose}>Close</button>
+      </div>
+    </div>
+  );
+}
+
+function RefundPayment({ me, order, payment, busy, error, onRefund, onCancel }: {
+  me: Me; order: Order; payment: Payment; busy: boolean; error: string | null;
+  onRefund: (amountPence: number, reason: string, approverPin?: string) => void; onCancel: () => void;
+}) {
+  const left = payment.amount_pence - (payment.refunded_pence ?? 0);
+  const [entry, setEntry] = useState('');
+  const [reason, setReason] = useState<string | null>(null);
+  const amount = entry ? Number(entry) : left;
+  const manager = me.staff.role === 'manager' || me.staff.role === 'admin';
+  const ok = amount > 0 && amount <= left;
+  void order;
+
+  if (reason && !manager) {
+    return (
+      <div className="overlay">
+        <div className="dialog">
+          <PinPad title="Manager PIN" hint={`Refund ${money(amount)} to ${payment.tender === 'card' ? 'card' : 'cash'}: ${reason}`}
+            error={error} busy={busy} onSubmit={(pin) => onRefund(amount, reason, pin)} onCancel={onCancel} />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="overlay">
+      <div className="dialog refund">
+        <div className="pin-title">Refund {payment.tender === 'card' ? 'card' : 'cash'} payment</div>
+        <div className="pin-hint">Up to {money(left)}. {payment.tender === 'card' ? 'Goes back to the same card through Dojo.' : 'Hand the cash back from the drawer.'} {manager ? 'Recorded under your name.' : 'A manager will need to approve.'}</div>
+        {error && <div className="pin-error" role="alert">{error}</div>}
+        <div className="pay-cols">
+          <div>
+            <div className="tendered">Refund {money(ok ? amount : 0)}{!ok && entry ? ' (too much)' : ''}</div>
+            <div className="keys small-keys">
+              {['1', '2', '3', '4', '5', '6', '7', '8', '9', '00', '0', '⌫'].map((k) => (
+                <button key={k} className="key" onClick={() => setEntry((e) => (k === '⌫' ? e.slice(0, -1) : (e + k).replace(/^0+/, '').slice(0, 7)))}>{k}</button>
+              ))}
+            </div>
+            <div className="muted small">Leave blank to refund the full {money(left)}.</div>
+          </div>
+          <div className="reasons">
+            {REFUND_REASONS.map((r) => (
+              <button key={r} className="btn wide" disabled={busy || !ok} onClick={() => (manager ? onRefund(amount, r) : setReason(r))}>{r}</button>
+            ))}
+          </div>
+        </div>
+        <button className="btn wide" onClick={onCancel}>Back</button>
+      </div>
+    </div>
+  );
+}
