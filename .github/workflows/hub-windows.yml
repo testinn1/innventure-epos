@@ -1,9 +1,13 @@
 name: Hub for Windows
-# Builds the Windows hub package when a tag like hub-v0.1.0 is pushed, and attaches it to
-# a GitHub release. The build fails if node.exe is not validly signed by the OpenJS Foundation.
+# Builds the Windows hub package whenever the hub changes (download it from the run's page
+# under Artifacts), and on a tag like hub-v0.1.0 also attaches it to a GitHub release.
+# The build fails if node.exe is not validly signed by the OpenJS Foundation.
 on:
   push:
+    branches: [main]
+    paths: ['hub/**', '.github/workflows/hub-windows.yml']
     tags: ['hub-v*']
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -18,6 +22,11 @@ jobs:
           node-version: 22
       - run: pip install pefile asn1crypto cryptography
       - run: OUT=dist hub/windows/build.sh
-      - run: gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 --title "Site hub for Windows ${GITHUB_REF_NAME#hub-v}" --notes-file hub/windows/README.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: innventure-hub-windows
+          path: dist/*
+      - if: startsWith(github.ref, 'refs/tags/hub-v')
+        run: gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 --title "Site hub for Windows ${GITHUB_REF_NAME#hub-v}" --notes-file hub/windows/README.txt
         env:
           GH_TOKEN: ${{ github.token }}
