@@ -6,7 +6,7 @@ NODE_VERSION="${NODE_VERSION:-24.22.3}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 VERSION="$(node -p "require('$HERE/../../package.json').version")"
 WORK="$(mktemp -d)"
-OUT="${OUT:-$HERE/dist}"
+OUT="$(realpath -m "${OUT:-$HERE/dist}")"
 trap 'rm -rf "$WORK"' EXIT
 
 ( cd "$WORK" && npm pack --silent "node-win-x64@$NODE_VERSION" >/dev/null && tar xzf "node-win-x64-$NODE_VERSION.tgz" )
