@@ -13,10 +13,13 @@ create table site_bill_counter (
 
 alter table guest_order add column bill_no int;
 
--- Number existing bills in the order they were opened.
+-- Number existing bills in the order they were opened. Closed bills are otherwise locked,
+-- so the lock is lifted for this one change only, inside this migration's transaction.
 insert into site_bill_counter (site_id, last_no) select id, 0 from site on conflict do nothing;
+alter table guest_order disable trigger guest_order_guard;
 with n as (select id, row_number() over (partition by site_id order by opened_at, id) as no from guest_order)
 update guest_order o set bill_no = n.no from n where n.id = o.id;
+alter table guest_order enable trigger guest_order_guard;
 update site_bill_counter c set last_no = coalesce((select max(bill_no) from guest_order o where o.site_id = c.site_id), 0);
 
 alter table guest_order alter column bill_no set not null;
