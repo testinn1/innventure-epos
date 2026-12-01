@@ -7,7 +7,7 @@ export interface CardAttempt { id: string; status: 'started' | 'signature' | 'un
 export interface CardResult { attempt: CardAttempt; order?: Order; notice?: string }
 export type Role = 'team' | 'supervisor' | 'manager' | 'admin';
 export type Course = 'none' | 'drinks' | 'small' | 'large' | 'dessert';
-export interface MenuItem { plu: number; name: string; price_pence: number; course: Course; category: string; measure: string | null; base_name: string; group_key: string }
+export interface MenuItem { plu: number; name: string; price_pence: number; course: Course; category: string; measure: string | null; base_name: string; group_key: string; sold_by_weight?: boolean }
 export interface LayoutButton { pos: number; plu: number; label: string | null; colour: string | null }
 export interface MenuLayout { id: number; name: string; cols: number; rows: number; pages: { id: number; name: string; colour: string | null; buttons: LayoutButton[] }[] }
 export interface PlanTable {
@@ -21,6 +21,7 @@ export interface Line {
   course: Course; note: string | null; status: 'active' | 'voided'; void_reason: string | null;
   sent_at: string | null; away_at: string | null; service_charge_exempt: boolean;
   discount_pence?: number; net_pence?: number;
+  weight_g?: number | null; weight_source?: 'scale' | 'typed' | null; price_per_kg_pence?: number | null; scan_code?: string | null;
 }
 export interface Payment { id: string; tender: 'cash' | 'card'; amount_pence: number; change_pence: number; gratuity_pence?: number; refunded_pence?: number; taken_at?: string }
 export interface Refund { id: string; payment_id: string; tender: 'cash' | 'card'; amount_pence: number; reason: string; status: 'pending' | 'done' | 'failed'; detail: string | null; created_at: string }
@@ -139,9 +140,14 @@ export const api = {
   order: (id: string) => call<Order>('GET', `/v1/orders/${id}`),
   open: (orderType: Order['order_type'], tableLabel?: string, covers?: number) =>
     call<Order>('POST', '/v1/orders', { orderType, ...(tableLabel ? { tableLabel } : {}), ...(covers ? { covers } : {}) }),
-  addLine: (orderId: string, plu: number, qty: number, note?: string) => {
+  addLine: (orderId: string, plu: number, qty: number, note?: string, weightG?: number) => {
     const idempotencyKey = crypto.randomUUID();
-    return retrying(() => call<Order>('POST', `/v1/orders/${orderId}/lines`, { idempotencyKey, plu, qty, ...(note ? { note } : {}) }));
+    return retrying(() => call<Order>('POST', `/v1/orders/${orderId}/lines`, { idempotencyKey, plu, qty, ...(note ? { note } : {}), ...(weightG ? { weightG } : {}) }));
+  },
+  // A barcode from the scanner: a scale label or a packaged item's own barcode.
+  scan: (orderId: string, code: string) => {
+    const idempotencyKey = crypto.randomUUID();
+    return retrying(() => call<Order & { scanned: { name: string; grams: number | null; duplicate: boolean } }>('POST', `/v1/orders/${orderId}/scan`, { idempotencyKey, code }));
   },
   voidLine: (orderId: string, lineId: string, reason: string, approverPin?: string) =>
     call<Order>('POST', `/v1/orders/${orderId}/lines/${lineId}/void`, { reason, ...(approverPin ? { approverPin } : {}) }),

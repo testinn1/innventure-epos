@@ -26,6 +26,8 @@ type Modal =
   | { kind: 'recent' }
   | { kind: 'discount' }
   | { kind: 'cash' }
+  | { kind: 'weigh'; item: MenuItem }
+  | { kind: 'rescan'; code: string; name: string }
   | { kind: 'plan' }
   | { kind: 'move' }
   | { kind: 'undiscount'; id: string }
@@ -130,12 +132,59 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
     refreshOrders();
   };
 
-  const add = (item: MenuItem) => run(async () => {
+  const add = (item: MenuItem) => {
+    // Weighed items: scan the scale label, or type the weight.
+    if (item.sold_by_weight) { setModal({ kind: 'weigh', item }); return; }
+    run(async () => {
+      let current = order;
+      if (!current) current = await api.open('bar');
+      setOrder(await api.addLine(current.id, item.plu, 1));
+      refreshOrders();
+    });
+  };
+  const addWeighed = (item: MenuItem, grams: number) => run(async () => {
     let current = order;
     if (!current) current = await api.open('bar');
-    setOrder(await api.addLine(current.id, item.plu, 1));
+    setOrder(await api.addLine(current.id, item.plu, 1, undefined, grams));
+    setModal(null);
     refreshOrders();
   });
+
+  // Barcode scanners type the digits very fast and press Enter.
+  const scanCode = (code: string, sure = false) => {
+    const already = order?.lines.find((l) => l.status === 'active' && l.scan_code === code);
+    if (already && !sure) { setModal({ kind: 'rescan', code, name: already.name }); return; }
+    run(async () => {
+      let current = order;
+      if (!current) current = await api.open('bar');
+      const r = await api.scan(current.id, code);
+      setOrder(r);
+      setModal(null);
+      setToastOk(`${r.scanned.name}${r.scanned.grams ? ` ${(r.scanned.grams / 1000).toFixed(3)} kg` : ''} added`);
+      refreshOrders();
+    });
+  };
+  const scanRef = useRef(scanCode);
+  scanRef.current = scanCode;
+  useEffect(() => {
+    let buf = '';
+    let last = 0;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+      const now = performance.now();
+      if (now - last > 80) buf = '';
+      last = now;
+      if (/^\d$/.test(e.key)) { buf += e.key; return; }
+      if (e.key === 'Enter' && buf.length >= 8 && buf.length <= 14) {
+        e.preventDefault();
+        const code = buf; buf = '';
+        scanRef.current(code);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const pick = (id: string) => run(async () => setOrder(await api.order(id)));
 
@@ -264,7 +313,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
               {sizes.items.map((i) => (
                 <button key={i.plu} className="size" disabled={busy} onClick={() => { setSizes(null); add(i); }}>
                   <span className="size-name">{i.measure ?? i.name}</span>
-                  <span className="pprice">{money(i.price_pence)}</span>
+                  <span className="pprice">{money(i.price_pence)}{i.sold_by_weight ? '/kg' : ''}</span>
                 </button>
               ))}
             </div>
@@ -343,6 +392,17 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         onOpenBill={(id) => run(async () => { setOrder(await api.order(id)); setModal(null); })}
         onNewBill={(label, covers) => run(async () => { setOrder(await api.open('table', label, covers)); setModal(null); refreshOrders(); })}
         onMove={(label) => run(async () => { if (order) { setOrder(await api.moveTable(order.id, label)); setToastOk(`Moved to table ${label}`); } setModal(null); refreshOrders(); })} />}
+      {modal?.kind === 'weigh' && <WeighPad item={modal.item} onCancel={() => setModal(null)} onAdd={(g) => addWeighed(modal.item, g)} />}
+      {modal?.kind === 'rescan' && (
+        <div className="overlay"><div className="dialog centre-text">
+          <div className="pin-title">Scanned twice?</div>
+          <div className="pin-hint">{modal.name} with this label is already on the bill. Only add it again if it is a second piece with its own label.</div>
+          <div className="row-btns">
+            <button className="btn wide" onClick={() => setModal(null)}>Don't add</button>
+            <button className="btn primary wide" onClick={() => scanCode(modal.code, true)}>Add again</button>
+          </div>
+        </div></div>
+      )}
       {modal?.kind === 'cash' && <Cash me={me} onClose={() => setModal(null)} onToast={setToastOk} />}
       {modal?.kind === 'recent' && <RecentBills me={me} onClose={() => setModal(null)} onToast={setToast} />}
 
@@ -404,7 +464,9 @@ function Basket({ order, onLine, onPark, onPrintBill, onDiscount, onMove, onCove
             <button key={l.id} className={`line ${l.status === 'voided' ? 'voided' : ''}`} disabled={l.status !== 'active' || order.status !== 'open'}
               onClick={() => onLine(l)}>
               <span className="qty">{l.qty}</span>
-              <span className="lname">{l.name}{l.note && <span className="note">{l.note}</span>}
+              <span className="lname">{l.name}
+                {l.weight_g ? <span className="note">{(l.weight_g / 1000).toFixed(3)} kg @ {money(l.price_per_kg_pence ?? 0)}/kg{l.weight_source === 'typed' ? ' · typed' : ''}</span> : null}
+                {l.note && <span className="note">{l.note}</span>}
                 {l.status === 'voided' && <span className="note">Void: {l.void_reason}</span>}</span>
               <span className="lprice">{money(l.line_total_pence)}</span>
               <span className={`dotstate ${l.status !== 'active' ? '' : l.sent_at ? 'sent' : 'new'}`} title={l.sent_at ? 'Sent' : 'Not sent yet'} />
@@ -633,11 +695,36 @@ function LayoutGrid({ layout, menu, page, onPage, disabled, onAdd, onSizes }: {
           ) : (
             <button key={pos} className="product" style={style} disabled={disabled} onClick={() => onAdd(item)}>
               <span className="pname">{b.label ?? item.name}</span>
-              <span className="pprice">{money(item.price_pence)}</span>
+              <span className="pprice">{money(item.price_pence)}{item.sold_by_weight ? '/kg' : ''}</span>
             </button>
           );
         })}
       </div>
     </>
+  );
+}
+
+/** Typing a weight for an item sold by weight, when there is no scale label to scan. */
+function WeighPad({ item, onAdd, onCancel }: { item: MenuItem; onAdd: (grams: number) => void; onCancel: () => void }) {
+  const [entry, setEntry] = useState('');
+  const grams = entry ? Number(entry) : 0;
+  const price = Math.round((item.price_pence * grams) / 1000);
+  return (
+    <div className="overlay">
+      <div className="dialog centre-text weigh">
+        <div className="pin-title">{item.name}</div>
+        <div className="pin-hint">{money(item.price_pence)} per kg ({money(Math.round(item.price_pence / 10))} per 100 g). Scan the scale label, or type the weight in grams.</div>
+        <div className="tendered">{grams ? `${(grams / 1000).toFixed(3)} kg · ${money(price)}` : 'Weight in grams'}</div>
+        <div className="keys small-keys">
+          {['1', '2', '3', '4', '5', '6', '7', '8', '9', '00', '0', '⌫'].map((k) => (
+            <button key={k} className="key" onClick={() => setEntry((e) => (k === '⌫' ? e.slice(0, -1) : (e + k).replace(/^0+/, '').slice(0, 5)))}>{k}</button>
+          ))}
+        </div>
+        <div className="row-btns">
+          <button className="btn wide" onClick={onCancel}>Cancel</button>
+          <button className="btn primary wide" disabled={grams < 1 || grams > 50000} onClick={() => onAdd(grams)}>Add {grams ? money(price) : ''}</button>
+        </div>
+      </div>
+    </div>
   );
 }

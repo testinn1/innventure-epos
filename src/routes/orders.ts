@@ -10,6 +10,7 @@ import { refundRoutes } from './refunds.js';
 import { discountRoutes } from './discounts.js';
 import { cashRoutes } from './cash.js';
 import { tableRoutes } from './tables.js';
+import { readBarcode } from '../lib/barcode.js';
 import { queueTickets } from '../print/queue.js';
 import { readTicket, receiptTicket } from '../print/tickets.js';
 
@@ -30,7 +31,10 @@ const AddLine = z.object({
   qty: z.number().int().min(1).max(999),
   course: z.enum(['none', 'drinks', 'small', 'large', 'dessert']).optional(),
   note: z.string().trim().min(1).max(140).optional(),
+  // Weighed items typed in by hand (scanned labels use /scan).
+  weightG: z.number().int().min(1).max(50000).optional(),
 }).strict();
+const Scan = z.object({ idempotencyKey: Uuid, code: z.string().trim().min(8).max(14) }).strict();
 
 const VoidLine = z.object({ reason: Reason, approverPin: Pin.optional() }).strict();
 
@@ -103,7 +107,7 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
     if (!o.rows[0]) throw new HttpError(404, 'not_found', 'Order not found');
     const lines = await c.query(
       `select id, plu, name, qty, unit_price_pence, line_total_pence, vat_rate_bp, course, note, status,
-              service_charge_exempt, sent_at, away_at,
+              service_charge_exempt, sent_at, away_at, weight_g, weight_source, price_per_kg_pence, scan_code,
               added_by, added_at, voided_by, void_approved_by, void_reason,
               coalesce(a.discount, 0) as discount_pence, coalesce(a.net, 0) as net_pence
          from order_line left join order_line_amounts($1) a on a.line_id = order_line.id
@@ -130,6 +134,40 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
   cashRoutes(app, { pool, auth, ctxOf });
   tableRoutes(app, { pool, ctxOf, loadOrder });
 
+  // A scanned barcode: a scale label (product and weight) or a packaged item's own barcode.
+  app.post('/v1/orders/:id/scan', async (req) => {
+    const id = Uuid.parse((req.params as { id: string }).id);
+    const body = Scan.parse(req.body);
+    const read = readBarcode(body.code);
+    if ('error' in read) throw new HttpError(400, 'bad_barcode', read.error);
+    return withTx(pool, ctxOf(req), async (c) => {
+      // A product's own barcode wins, even if it looks like a scale label.
+      let p = (await c.query<{ id: string; plu: number; name: string; sold_by_weight: boolean }>(
+        `select id, plu, name, sold_by_weight from product where barcode = $1 and active`, [read.code])).rows[0];
+      let grams: number | null = null;
+      if (!p && read.kind === 'weighed') {
+        p = (await c.query<{ id: string; plu: number; name: string; sold_by_weight: boolean }>(
+          `select id, plu, name, sold_by_weight from product where plu = $1 and active`, [read.plu])).rows[0];
+        if (!p) throw new HttpError(404, 'not_found', `The scale label is for PLU ${read.plu}, which is not on the tills`);
+        if (!p.sold_by_weight) throw new HttpError(409, 'not_weighed', `${p.name} is not set up to sell by weight`);
+        grams = read.grams;
+      }
+      if (!p) throw new HttpError(404, 'not_found', 'No product has that barcode');
+      if (p.sold_by_weight && grams === null) throw new HttpError(409, 'needs_weight', `${p.name} is sold by weight: scan its scale label`);
+      const dup = (await c.query(`select 1 from order_line where order_id = $1 and scan_code = $2 and status = 'active'`, [id, read.code])).rowCount;
+      await c.query(
+        `insert into order_line (order_id, site_id, idempotency_key, product_id, plu, name, qty, unit_price_pence,
+                                 vat_code, vat_rate_bp, service_charge_exempt, added_by, added_device,
+                                 weight_g, weight_source, scan_code)
+         values ($1, app_site(), $2, $3, 0, '', 1, 0, '', 0, false, 0, app_device(), $4, $5, $6)
+         on conflict (order_id, idempotency_key) do nothing`,
+        [id, body.idempotencyKey, p.id, grams, grams ? 'scale' : null, grams ? read.code : (read.code.length >= 8 ? read.code : null)]);
+      const order = await loadOrder(c, id);
+      // The same label twice is usually a double scan; the till asks before keeping both.
+      return { ...(order as object), scanned: { name: p.name, grams, duplicate: !!dup } };
+    });
+  });
+
   // If a till is closed mid-payment, the server still finds out from Dojo.
   if (dojo && opts.cardCheckSeconds > 0) {
     const timer = setInterval(() => { cards.sweep(app.log).catch((e) => app.log.warn(e, 'card check')); }, opts.cardCheckSeconds * 1000);
@@ -142,7 +180,7 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
     const { rows } = await pool.query(
       `select p.plu, coalesce(sp.name_override, p.name) as name,
               coalesce(sp.price_pence, p.master_price_pence) as price_pence, p.default_course as course,
-              coalesce(p.category, 'Other') as category, p.measure,
+              coalesce(p.category, 'Other') as category, p.measure, p.sold_by_weight,
               -- Sizes of the same drink share one till button: the name without its measure.
               case when p.measure is not null and coalesce(sp.name_override, p.name) like '% ' || p.measure
                    then left(coalesce(sp.name_override, p.name), length(coalesce(sp.name_override, p.name)) - length(p.measure) - 1)
@@ -218,10 +256,12 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
       // Safe to retry after a dropped connection: the same key never adds the line twice.
       const ins = await c.query(
         `insert into order_line (order_id, site_id, idempotency_key, product_id, plu, name, qty, unit_price_pence,
-                                 vat_code, vat_rate_bp, service_charge_exempt, course, note, added_by, added_device)
-         values ($1, app_site(), $2, $3, 0, '', $4, 0, '', 0, false, $5, $6, 0, app_device())
+                                 vat_code, vat_rate_bp, service_charge_exempt, course, note, added_by, added_device,
+                                 weight_g, weight_source)
+         values ($1, app_site(), $2, $3, 0, '', $4, 0, '', 0, false, $5, $6, 0, app_device(), $7, $8)
          on conflict (order_id, idempotency_key) do nothing returning id`,
-        [id, body.idempotencyKey, product.rows[0].id, body.qty, body.course ?? null, body.note ?? null]);
+        [id, body.idempotencyKey, product.rows[0].id, body.qty, body.course ?? null, body.note ?? null,
+         body.weightG ?? null, body.weightG ? 'typed' : null]);
       if (!ins.rows[0]) {
         const prior = await c.query(`select plu, qty from order_line where order_id = $1 and idempotency_key = $2`,
           [id, body.idempotencyKey]);
@@ -404,7 +444,9 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
         table: label ? (/^\d+$/.test(label) ? `Table ${label}` : label) : order.order_type === 'bar' ? 'Bar' : 'Takeaway',
         orderRef: `#${String(id).slice(0, 8).toUpperCase()}`,
         lines: order.lines.filter((l) => l.status === 'active').map((l) => ({
-          qty: l.qty as number, name: l.name as string, total_pence: l.line_total_pence as number, net_pence: l.net_pence as number,
+          qty: l.qty as number,
+          name: l.weight_g ? `${l.name} ${((l.weight_g as number) / 1000).toFixed(3)}kg @ £${((l.price_per_kg_pence as number) / 100).toFixed(2)}/kg` : l.name as string,
+          total_pence: l.line_total_pence as number, net_pence: l.net_pence as number,
           vat_code: codeOf.get(l.id as string)!.vat_code, vat_rate_bp: codeOf.get(l.id as string)!.vat_rate_bp })),
         discounts: discountLines(order),
         itemsPence: order.items_pence as number, servicePence: order.service_pence as number, serviceBp: order.service_charge_bp as number,
