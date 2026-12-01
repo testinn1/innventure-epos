@@ -20,10 +20,11 @@ import { adminRoutes } from './routes/admin.js';
 import { hubRoutes } from './routes/hub.js';
 import { kitchenRoutes } from './routes/kitchen.js';
 import { orderRoutes } from './routes/orders.js';
+import { makeMailer, type Mailer } from './lib/mailer.js';
 
 declare module 'fastify' { interface FastifyInstance { cardSweep: (idle?: number) => Promise<number> } }
 
-export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo | null; indicater?: IndiCater | null; workforce?: Workforce | null } = {}) {
+export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo | null; indicater?: IndiCater | null; workforce?: Workforce | null; mailer?: Mailer | null } = {}) {
   const app = Fastify({
     bodyLimit: 32 * 1024,
     // Trust only Railway's own proxy (one hop). Trusting every hop would take the client's
@@ -94,7 +95,9 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo |
   // Lets the server (and tests) run the card check on demand.
   const hooks: { cardSweep?: (idle?: number) => Promise<number> } = {};
   app.decorate('cardSweep', (idle?: number) => hooks.cardSweep?.(idle) ?? Promise.resolve(0));
-  await app.register(orderRoutes, { pool, auth, dojo, cardTestMode: dojoTestMode(cfg), cardCheckSeconds: cfg.CARD_CHECK_SECONDS, hooks });
+  const mailer = deps.mailer !== undefined ? deps.mailer
+    : cfg.SMTP_URL && cfg.RECEIPT_FROM ? makeMailer(cfg.SMTP_URL, cfg.RECEIPT_FROM) : null;
+  await app.register(orderRoutes, { pool, auth, dojo, mailer, cardTestMode: dojoTestMode(cfg), cardCheckSeconds: cfg.CARD_CHECK_SECONDS, hooks });
   await app.register(kitchenRoutes, { pool, auth });
   await app.register(hubRoutes, { pool, auth });
   const indicater = deps.indicater !== undefined ? deps.indicater

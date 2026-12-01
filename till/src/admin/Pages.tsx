@@ -98,7 +98,7 @@ function Roles({ staff, sites, onClose, onSignedOut }: { staff: StaffRow; sites:
 
 // ------------------------------------------------------------------ devices
 
-interface DeviceRow { id: string; site: string; name: string; kind: string; station: string | null; enrolled_at: string | null; revoked_at: string | null; last_seen_at: string | null; code_waiting: boolean; receipt_printer_id: string | null; dojo_terminal_id: string | null }
+interface DeviceRow { id: string; site: string; name: string; kind: string; station: string | null; enrolled_at: string | null; revoked_at: string | null; last_seen_at: string | null; code_waiting: boolean; receipt_printer_id: string | null; dojo_terminal_id: string | null; training?: boolean }
 interface Terminal { id: string; tid: string | null; name: string | null; status: string }
 const KIND_LABEL = (d: { kind: string; station: string | null }) => d.kind === 'till' ? 'Till' : d.kind === 'hub' ? 'Print hub' : d.station === 'bar' ? 'Bar screen' : 'Kitchen screen';
 
@@ -120,7 +120,7 @@ export function Devices({ sites, onSignedOut }: PageProps) {
       <p className="bo-muted">Each till, kitchen screen and print hub is set up once with a code from here. Revoke a lost or stolen one and it stops working at once.</p>
       {(list.error || act.error) && <div className="bo-error">{list.error ?? act.error}</div>}
       <table className="bo-table">
-        <thead><tr><th>Site</th><th>Name</th><th>Type</th><th>Status</th><th>Receipts print on</th><th>Card machine</th><th /></tr></thead>
+        <thead><tr><th>Site</th><th>Name</th><th>Type</th><th>Status</th><th>Receipts print on</th><th>Card machine</th><th>Training</th><th /></tr></thead>
         <tbody>{list.data?.devices.map((d) => (
           <tr key={d.id} className={d.revoked_at ? 'off' : ''}>
             <td>{siteName(d.site)}</td><td>{d.name}</td><td>{KIND_LABEL(d)}</td><td>{status(d)}</td>
@@ -143,6 +143,10 @@ export function Devices({ sites, onSignedOut }: PageProps) {
                   return <option key={t.id} value={t.id}>{termLabel(t)}{other ? ` (also on ${other.name})` : ''}</option>;
                 })}
               </select>) : <span className="bo-muted">{dojo.error ?? 'Dojo not connected'}</span>)}</td>
+            <td>{d.kind === 'till' && !d.revoked_at && <label className="bo-check" title="Practice mode: no real sales, cash only, left out of the figures">
+              <input type="checkbox" checked={!!d.training} disabled={act.busy} onChange={(e) => act.run(async () => {
+                await adminCall('POST', `/devices/${d.id}`, { training: e.target.checked }); list.reload();
+              })} /> Training</label>}</td>
             <td>{!d.revoked_at && <button className="bo-btn small danger" disabled={act.busy} onClick={() => {
               if (confirm(`Revoke ${d.name}? It will stop working straight away.`)) act.run(async () => { await adminCall('POST', `/devices/${d.id}/revoke`, {}); list.reload(); });
             }}>Revoke</button>}</td>

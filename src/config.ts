@@ -32,6 +32,10 @@ const schema = z.object({
   // Workforce.com: clock events are sent once a token is set.
   WORKFORCE_URL: z.url().default('https://my.workforce.com'),
   WORKFORCE_TOKEN: z.string().trim().min(20).max(200).optional(),
+  // Email receipts: an SMTP server (e.g. smtps://user:app-password@smtp.gmail.com:465) and
+  // the address receipts come from. Email receipts stay off until both are set.
+  SMTP_URL: z.string().regex(/^smtps?:\/\/\S+$/, 'must be an smtp:// or smtps:// address').optional(),
+  RECEIPT_FROM: z.string().trim().max(120).regex(/^[^\r\n<>]*(<[^\s@<>]+@[^\s@<>]+>|[^\s@<>]+@[^\s@<>]+)$/, 'must be an email address').optional(),
   CARD_CHECK_SECONDS: z.coerce.number().int().min(0).max(600).default(15),
   DOJO_API_VERSION: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default('2026-02-27'),
 });
@@ -50,6 +54,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (c.NODE_ENV === 'production' && !c.WORKFORCE_URL.startsWith('https://')) throw new Error('Invalid configuration: WORKFORCE_URL must use https');
   if (c.NODE_ENV === 'production' && !c.INDICATER_URL.startsWith('https://')) throw new Error('Invalid configuration: INDICATER_URL must use https');
   if (c.NODE_ENV === 'production' && !c.DOJO_API_URL.startsWith('https://')) throw new Error('Invalid configuration: DOJO_API_URL must use https');
+  if (c.NODE_ENV === 'production' && c.SMTP_URL && !c.SMTP_URL.startsWith('smtps://') && !/[?&]requireTLS=true/.test(c.SMTP_URL)) {
+    throw new Error('Invalid configuration: SMTP_URL must use smtps://, or smtp:// with ?requireTLS=true');
+  }
   const keys = [c.SESSION_SIGNING_KEY, c.PIN_PEPPER, c.DEVICE_TOKEN_PEPPER];
   if (new Set(keys).size !== keys.length) throw new Error('Invalid configuration: each secret must be different');
   return { ...c, allowedOrigins: c.ALLOWED_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean) };

@@ -10,6 +10,7 @@ const Bump = z.object({ orderId: z.uuid(), course: z.enum(['none', 'drinks', 'sm
 interface Row {
   order_id: string; table_label: string | null; order_type: string; line_id: string; qty: number; name: string;
   note: string | null; course: string; status: string; away_at: string | null; sent_at: string; server: string;
+  allergies: string[]; modifiers: { name: string }[]; contains: string[]; seat: number | null;
 }
 
 // Kitchen screens: read their own site's food (or bar's drinks) and mark it done. Nothing else.
@@ -23,7 +24,8 @@ export async function kitchenRoutes(app: FastifyInstance, opts: { pool: pg.Pool;
     // after sending stay visible, struck through, so the kitchen knows to stop.
     const { rows } = await c.query<Row>(
       `select l.order_id, o.table_label, o.order_type, l.id as line_id, l.qty, l.name, l.note, l.course, l.status,
-              l.away_at, l.sent_at, s.display_name as server
+              l.away_at, l.sent_at, s.display_name as server, o.allergies, l.modifiers, l.seat,
+              (select coalesce(pa.contains, '{}') || coalesce(pa.may_contain, '{}') from product_allergen pa where pa.plu = l.plu) as contains
          from order_line l
          join guest_order o on o.id = l.order_id
          join product p on p.id = l.product_id
@@ -34,21 +36,23 @@ export async function kitchenRoutes(app: FastifyInstance, opts: { pool: pg.Pool;
         order by l.sent_at, l.order_id, l.added_at`, [req.device!.station]);
 
     const tickets = new Map<string, {
-      orderId: string; table: string; server: string; sentAt: string;
-      courses: { course: string; calledAt: string | null; items: { id: string; qty: number; name: string; note: string | null; voided: boolean }[] }[];
+      orderId: string; table: string; server: string; sentAt: string; allergies: string[];
+      courses: { course: string; calledAt: string | null; items: { id: string; qty: number; name: string; note: string | null; voided: boolean; mods: string[]; allergens: string[]; seat: number | null }[] }[];
     }>();
     const cookNow = new Map<string, number>();
     const comingUp = new Map<string, number>();
     for (const r of rows) {
       const t = tickets.get(r.order_id) ?? {
-        orderId: r.order_id, server: r.server, sentAt: r.sent_at,
+        orderId: r.order_id, server: r.server, sentAt: r.sent_at, allergies: r.allergies ?? [],
         table: r.table_label ? (/^\d+$/.test(r.table_label) ? `Table ${r.table_label}` : r.table_label) : r.order_type === 'bar' ? 'Bar' : 'Takeaway', courses: [],
       };
       tickets.set(r.order_id, t);
       let course = t.courses.find((x) => x.course === r.course);
       if (!course) { course = { course: r.course, calledAt: r.away_at, items: [] }; t.courses.push(course); }
       if (r.away_at && (!course.calledAt || r.away_at < course.calledAt)) course.calledAt = r.away_at;
-      course.items.push({ id: r.line_id, qty: r.qty, name: r.name, note: r.note, voided: r.status !== 'active' });
+      const tagged = new Set((r.allergies ?? []).map((a) => a.toLowerCase()));
+      course.items.push({ id: r.line_id, qty: r.qty, name: r.name, note: r.note, voided: r.status !== 'active', seat: r.seat,
+        mods: (r.modifiers ?? []).map((m) => m.name), allergens: [...new Set((r.contains ?? []).filter((a) => tagged.has(a.toLowerCase())))] });
       if (r.status === 'active') {
         const totals = r.away_at ? cookNow : comingUp;
         totals.set(r.name, (totals.get(r.name) ?? 0) + r.qty);

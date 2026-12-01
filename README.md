@@ -50,6 +50,14 @@ Deploying on Railway: [docs/DEPLOY.md](docs/DEPLOY.md)
 - Workforce clock-in on the till: staff clock in, start and end breaks, and clock out with
   their PIN (no sign-in needed); the server sets the time, and each clock-in is sent to
   Workforce in order and retried until it lands. "On shift now" list per site
+- Till functions: options on items (cooking, sauces, sides; required choices, priced extras
+  added by the database) and quick notes set in the back office; guest allergy tags that
+  print in bold on kitchen tickets and warn before adding items that contain them; seats;
+  split bills by item, seat or equally; moving items between tables, joining tables and
+  handing a bill to another server; reopening a closed bill (manager, before the Z read);
+  sold-out items and counts; Challenge 25, licensed hours with manager override and a
+  refusals register; takeaway VAT per product; email receipts; training mode per till;
+  one Functions screen for all of it
 - The till app (`till/`): set-up code, PIN pad, open bills, product tabs by course, basket
   grouped by course, void with supervisor PIN, no-sale, cash with change, part payments,
   automatic sign-out after 90 seconds idle. Served by the API from the same address under a

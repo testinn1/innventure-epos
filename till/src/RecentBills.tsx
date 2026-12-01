@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, money, type ClosedSummary, type FoundBill, type Me, type Order, type Payment } from './api';
 import { PinPad } from './PinPad';
+import { ReopenBill } from './Functions';
 
 const REFUND_REASONS = ['Complaint', 'Wrong item', 'Overcharged', 'Item not available', 'Guest changed mind'];
 const TYPE: Record<string, string> = { table: 'Table', bar: 'Bar sale', takeaway: 'Takeaway' };
@@ -13,7 +14,8 @@ function when(iso: string) {
  * Closed bills from the last 30 days: reprint a receipt, or refund part or all of a payment.
  * Refunds always need a manager; card refunds go back to the same card through Dojo.
  */
-export function RecentBills({ me, onClose, onToast }: { me: Me; onClose: () => void; onToast: (t: string) => void }) {
+export function RecentBills({ me, onClose, onToast, onReopened }: { me: Me; onClose: () => void; onToast: (t: string) => void; onReopened?: (o: Order) => void }) {
+  const [reopening, setReopening] = useState(false);
   const [list, setList] = useState<ClosedSummary[] | null>(null);
   const [order, setOrder] = useState<Order | null>(null);
   const [refunding, setRefunding] = useState<Payment | null>(null);
@@ -49,6 +51,11 @@ export function RecentBills({ me, onClose, onToast }: { me: Me; onClose: () => v
         else onToast(`Refunded ${money(amountPence)}${refunding.tender === 'cash' ? ' in cash. Open the drawer with No sale if needed' : ' to the card'}. Recorded in the journal.`);
         api.closedOrders().then((x) => setList(x.orders), () => {});
       })} />;
+  }
+
+  if (order && reopening) {
+    return <ReopenBill me={me} error={error} onCancel={() => { setReopening(false); setError(null); }}
+      onReopen={(reason, pin) => run(async () => { const o = await api.reopen(order.id, reason, pin); setReopening(false); onReopened?.(o); })} />;
   }
 
   return (
@@ -127,6 +134,7 @@ export function RecentBills({ me, onClose, onToast }: { me: Me; onClose: () => v
             ))}
             <div className="row-btns">
               <button className="btn wide" disabled={busy} onClick={() => run(async () => { await api.printReceipt(order.id); onToast('Receipt sent to the printer.'); })}>{order.status === 'closed' ? 'Reprint receipt' : 'Print bill'}</button>
+              {canRefund && order.status === 'closed' && onReopened && <button className="btn wide" disabled={busy} onClick={() => { setError(null); setReopening(true); }}>Reopen bill</button>}
               <button className="btn wide" onClick={() => { setOrder(null); setError(null); }}>Back to the list</button>
             </div>
           </div>

@@ -74,6 +74,7 @@ export function Kitchen({ onUnknown }: { onUnknown: () => void }) {
                 <span className="tage">{age}m</span>
               </div>
               <div className="tserver muted small">{t.server}</div>
+              {t.allergies?.length ? <div className="tallergy">ALLERGY: {t.allergies.join(', ')}</div> : null}
               {t.courses.map((c) => (
                 <section key={c.course} className={`tcourse ${c.calledAt ? '' : 'held'}`}>
                   <div className="tcourse-head">
@@ -86,6 +87,9 @@ export function Kitchen({ onUnknown }: { onUnknown: () => void }) {
                       <span>
                         {i.name}
                         {i.voided && <span className="void-tag">VOID</span>}
+                        {i.seat ? <span className="tnote">Seat {i.seat}</span> : null}
+                        {(i.mods ?? []).map((m) => <span key={m} className="tmod">+ {m}</span>)}
+                        {i.allergens?.length ? <span className="tallergen">!! {i.allergens.join(', ')}</span> : null}
                         {i.note && <span className="tnote">{i.note}</span>}
                       </span>
                     </div>

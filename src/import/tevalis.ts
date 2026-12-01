@@ -26,7 +26,7 @@ const VAT: Record<string, number> = { '20%': 1, Zero: 2, '5% Vat Kids': 4 };
 export interface PlanProduct {
   plu: number; name: string; category: string; measure: string | null; vatCodeId: number;
   course: string; station: string; masterPence: number; exempt: boolean; soldByWeight: boolean; tevalisId: number;
-  barcode: string | null;
+  barcode: string | null; alcohol: boolean;
 }
 export interface Issue { kind: string; plu: string | null; name: string; detail: string }
 export interface Plan {
@@ -118,6 +118,7 @@ export function buildPlan(csvText: string): Plan {
         plu: code, name: display.slice(0, 80), category: (r.ProductGroup ?? '').trim().slice(0, 60), measure,
         vatCodeId: vat ?? 1, course, station, masterPence: isMaster ? pence(r.GrossSellPrice ?? '0') : 0,
         exempt: f.ServiceChargeExempt === 'True', soldByWeight: f.SellByWeight === 'True', tevalisId: Number(r.ProductID),
+        alcohol: f.IsAlcohol === 'True',
         barcode: null,
       });
       const bc = barcodes.get(r.ProductID!);
@@ -157,21 +158,21 @@ export async function applyPlan(c: pg.PoolClient, plan: Plan) {
   const p = plan.products;
   const changed = await c.query(
     `insert into product (plu, name, category, measure, vat_code_id, default_course, station, master_price_pence,
-                          service_charge_exempt, sold_by_weight, tevalis_product_id, barcode)
+                          service_charge_exempt, sold_by_weight, tevalis_product_id, barcode, alcohol)
      select * from unnest($1::int[], $2::text[], $3::text[], $4::text[], $5::smallint[], $6::text[], $7::text[],
-                          $8::int[], $9::bool[], $10::bool[], $11::int[], $12::text[])
+                          $8::int[], $9::bool[], $10::bool[], $11::int[], $12::text[], $13::bool[])
      on conflict (plu) do update set name = excluded.name, category = excluded.category, measure = excluded.measure,
        vat_code_id = excluded.vat_code_id, default_course = excluded.default_course, station = excluded.station,
        master_price_pence = excluded.master_price_pence, service_charge_exempt = excluded.service_charge_exempt,
-       sold_by_weight = excluded.sold_by_weight, tevalis_product_id = excluded.tevalis_product_id, barcode = excluded.barcode, active = true
+       sold_by_weight = excluded.sold_by_weight, tevalis_product_id = excluded.tevalis_product_id, barcode = excluded.barcode, alcohol = excluded.alcohol, active = true
      where (product.name, product.category, product.measure, product.vat_code_id, product.default_course, product.station,
-            product.master_price_pence, product.service_charge_exempt, product.sold_by_weight, product.barcode, product.active)
+            product.master_price_pence, product.service_charge_exempt, product.sold_by_weight, product.barcode, product.alcohol, product.active)
        is distinct from (excluded.name, excluded.category, excluded.measure, excluded.vat_code_id, excluded.default_course,
-            excluded.station, excluded.master_price_pence, excluded.service_charge_exempt, excluded.sold_by_weight, excluded.barcode, true)
+            excluded.station, excluded.master_price_pence, excluded.service_charge_exempt, excluded.sold_by_weight, excluded.barcode, excluded.alcohol, true)
      returning (xmax = 0) as inserted`,
     [p.map((x) => x.plu), p.map((x) => x.name), p.map((x) => x.category), p.map((x) => x.measure),
      p.map((x) => x.vatCodeId), p.map((x) => x.course), p.map((x) => x.station), p.map((x) => x.masterPence),
-     p.map((x) => x.exempt), p.map((x) => x.soldByWeight), p.map((x) => x.tevalisId), p.map((x) => x.barcode)]);
+     p.map((x) => x.exempt), p.map((x) => x.soldByWeight), p.map((x) => x.tevalisId), p.map((x) => x.barcode), p.map((x) => x.alcohol)]);
 
   const sp = plan.sitePrices;
   const siteRows = await c.query(

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  api, canApprove, COURSES, courseLabel, money, printWarning, QUICK_NOTES, tableName,
-  type PrinterStatus,
+  api, canApprove, COURSES, courseLabel, money, notesFor, printWarning, tableName,
+  type PrinterStatus, type ItemLimit, type Menu, type ModifierGroup,
   type Course, type FoodCourse, type Line, type Me, type MenuItem, type Order, type OrderSummary,
 } from './api';
 import { PinPad } from './PinPad';
@@ -14,6 +14,10 @@ import { TablePlan } from './TablePlan';
 import { AllergenInfo, AllergenFinder } from './Allergens';
 import type { MenuLayout } from './api';
 import { Discount, RemoveDiscount } from './Discount';
+import {
+  AllergyTags, Challenge25, containsAny, EmailReceipt, FunctionsMenu, HandOver, JoinTables, LicenceBlock, MoveItems,
+  OptionsPicker, Refusal, SoldOut, SplitBill, type FunctionId,
+} from './Functions';
 import type { CardAttempt, Order as OrderT } from './api';
 
 type Modal =
@@ -37,7 +41,23 @@ type Modal =
   | { kind: 'undiscount'; id: string }
   | { kind: 'done'; change: number; total: number; orderId: string }
   | { kind: 'reports' }
+  | { kind: 'functions' }
+  | { kind: 'options'; item: MenuItem }
+  | { kind: 'allergy' }
+  | { kind: 'allergywarn'; item: MenuItem; extra: Extra; hit: string[] }
+  | { kind: 'split' }
+  | { kind: 'moveitems' }
+  | { kind: 'join' }
+  | { kind: 'handover' }
+  | { kind: 'soldout' }
+  | { kind: 'refusal' }
+  | { kind: 'c25'; item: MenuItem; extra: Extra }
+  | { kind: 'licence'; item: MenuItem; extra: Extra }
+  | { kind: 'email'; orderId: string }
   | null;
+
+/** What else goes with an item when it is added: chosen options, or a typed weight. */
+interface Extra { mods?: number[]; grams?: number }
 
 interface Tile { key: string; name: string; items: MenuItem[] }
 
@@ -61,6 +81,12 @@ const VOID_REASONS = ['Rung in twice', 'Customer changed mind', 'Wrong item', 'I
 export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   const [menu, setMenu] = useState<MenuItem[]>([]);
   const [layout, setLayout] = useState<MenuLayout | null>(null);
+  const [groups, setGroups] = useState<ModifierGroup[]>([]);
+  const [notes, setNotes] = useState<Menu['notes']>([]);
+  const [limits, setLimits] = useState<ItemLimit[]>([]);
+  const [alcoholNow, setAlcoholNow] = useState(true);
+  // Paying part of a bill: the amount, and which items it covers (to tick them off after).
+  const [split, setSplit] = useState<{ amount: number; lineIds: string[] } | null>(null);
   const [page, setPage] = useState(0);
   const [hasPlan, setHasPlan] = useState(false);
   const [orders, setOrders] = useState<OrderSummary[]>([]);
@@ -96,6 +122,10 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
     api.menu().then((r) => {
       setMenu(r.items);
       setLayout(r.layout);
+      setGroups(r.modifierGroups ?? []);
+      setNotes(r.notes ?? []);
+      setLimits(r.limits ?? []);
+      setAlcoholNow(r.alcoholAllowedNow ?? true);
       const first = COURSES.find((c) => r.items.some((i) => i.course === c.id));
       if (first) setTab(first.id);
     }).catch(fail);
@@ -125,6 +155,8 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   // After any payment: close the bill if it is fully paid, otherwise go back to it.
   const afterPayment = async (paid: OrderT, change: number) => {
     let o = paid;
+    if (split?.lineIds.length) o = await api.splitPaid(o.id, split.lineIds).catch(() => o);
+    setSplit(null);
     if (o.due_pence === o.paid_pence) {
       o = await api.close(o.id);
       setOrder(null);
@@ -136,23 +168,33 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
     refreshOrders();
   };
 
-  const add = (item: MenuItem) => {
-    // Weighed items: scan the scale label, or type the weight.
-    if (item.sold_by_weight) { setModal({ kind: 'weigh', item }); return; }
-    run(async () => {
-      let current = order;
-      if (!current) current = await api.open('bar');
-      setOrder(await api.addLine(current.id, item.plu, 1));
-      refreshOrders();
-    });
+  const limitOf = (plu: number) => limits.find((l) => l.plu === plu);
+  const refreshLimits = () => api.limits().then((r) => setLimits(r.limits)).catch(() => {});
+
+  /** Adds an item to the bill (opening a bar sale if there is none), after the checks it needs. */
+  const add = (item: MenuItem, extra: Extra = {}, passed: { allergy?: boolean; age?: boolean } = {}) => {
+    const lim = limitOf(item.plu);
+    if (lim && (lim.remaining === null || lim.remaining === 0)) { setToast(`${item.name} is sold out`); return; }
+    if (item.sold_by_weight && !extra.grams) { setModal({ kind: 'weigh', item }); return; }
+    if (item.modifier_groups?.length && !extra.mods) { setModal({ kind: 'options', item }); return; }
+    if (!passed.allergy && order?.allergies?.length) {
+      const hit = containsAny(item, order.allergies);
+      if (hit.length) { setModal({ kind: 'allergywarn', item, extra, hit }); return; }
+    }
+    if (item.alcohol) {
+      if (!alcoholNow && !order?.licence_override_by) { setModal({ kind: 'licence', item, extra }); return; }
+      if (me.site.challenge25 !== false && !order?.age_checked_by && !passed.age) { setModal({ kind: 'c25', item, extra }); return; }
+    }
+    run(() => addTo(order, item, extra));
   };
-  const addWeighed = (item: MenuItem, grams: number) => run(async () => {
-    let current = order;
-    if (!current) current = await api.open('bar');
-    setOrder(await api.addLine(current.id, item.plu, 1, undefined, grams));
+  const addTo = async (current: OrderT | null, item: MenuItem, extra: Extra) => {
+    const o = current ?? await api.open('bar');
+    setOrder(await api.addLine(o.id, item.plu, 1, undefined, extra.grams, extra.mods));
     setModal(null);
     refreshOrders();
-  });
+    if (limitOf(item.plu)) refreshLimits();
+  };
+  const addWeighed = (item: MenuItem, grams: number) => add(item, { grams });
 
   // Barcode scanners type the digits very fast and press Enter.
   const scanCode = (code: string, sure = false) => {
@@ -205,22 +247,23 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         <div className="site">{me.site.name}</div>
         <div className="muted">{me.device.name}</div>
         <div className="spacer" />
-        {canApprove(me.staff.role) && <button className="btn ghost" onClick={() => setModal({ kind: 'reports' })}>Reports</button>}
+        {me.training && <span className="training-badge">TRAINING</span>}
         {me.staff.role !== 'team' && <button className="btn ghost" onClick={() => setModal({ kind: 'recent' })}>Bills</button>}
         <button className="btn ghost" onClick={() => setModal({ kind: 'allergens' })}>Allergens</button>
-        <button className="btn ghost" onClick={() => setModal({ kind: 'clock' })}>Clock</button>
-        <button className="btn ghost" onClick={() => setModal({ kind: 'cash' })}>Cash</button>
         <button className="btn ghost" onClick={() => setModal({ kind: 'nosale' })}>No sale</button>
+        <button className="btn primary" onClick={() => setModal({ kind: 'functions' })}>Functions</button>
         <div className="who"><span className="avatar">{me.staff.name.slice(0, 1)}</span>{me.staff.name}<span className="role">{me.staff.role}</span></div>
         <button className="btn ghost" onClick={onSignOut}>Sign out</button>
       </header>
 
       {printProblem && <div className="print-warning" role="alert">{printProblem}</div>}
+      {me.training && <div className="training-banner">Training mode: nothing on this till is a real sale. Cash only, no card machine.</div>}
 
       <aside className="orders">
         <div className="side-head">Open bills</div>
         <button className="btn primary wide" onClick={() => setModal({ kind: hasPlan ? 'plan' : 'new' })}>{hasPlan ? 'Tables' : 'New table'}</button>
         <button className="btn wide" onClick={() => run(async () => { setOrder(await api.open('bar')); refreshOrders(); })}>Bar sale</button>
+        <button className="btn wide" onClick={() => run(async () => { setOrder(await api.open('takeaway')); refreshOrders(); })}>Takeaway</button>
         <div className="order-list">
           {orders.map((o) => (
             <button key={o.id} className={`order-chip ${order?.id === o.id ? 'on' : ''}`} onClick={() => pick(o.id)}>
@@ -233,7 +276,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
       </aside>
 
       <main className="products">
-        {layout ? <LayoutGrid layout={layout} menu={menu} page={page} onPage={setPage} disabled={busy || order?.status === 'closed'}
+        {layout ? <LayoutGrid layout={layout} menu={menu} limits={limits} page={page} onPage={setPage} disabled={busy || order?.status === 'closed'}
           onAdd={add} onSizes={setSizes} /> : <>
         <nav className="tabs">
           {tabs.map((c) => (
@@ -250,9 +293,9 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         <div className="grid">
           {tiles(menu.filter((i) => i.course === tab && (categories.length <= 1 || i.category === activeCategory))).map((t) =>
             t.items.length === 1 ? (
-              <button key={t.key} className="product" disabled={busy || order?.status === 'closed'} onClick={() => add(t.items[0]!)}>
+              <button key={t.key} className={`product ${soldOut(limitOf(t.items[0]!.plu)) ? 'soldout' : ''}`} disabled={busy || order?.status === 'closed'} onClick={() => add(t.items[0]!)}>
                 <span className="pname">{t.items[0]!.name}</span>
-                <span className="pprice">{money(t.items[0]!.price_pence)}</span>
+                <span className="pprice">{money(t.items[0]!.price_pence)}<LimitTag limit={limitOf(t.items[0]!.plu)} /></span>
               </button>
             ) : (
               <button key={t.key} className="product sizes" disabled={busy || order?.status === 'closed'} onClick={() => setSizes(t)}>
@@ -268,7 +311,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         {order ? <Basket order={order} onMove={hasPlan || order.order_type === 'table' ? () => setModal({ kind: 'move' }) : undefined}
           onCovers={(n) => run(async () => setOrder(await api.setCovers(order.id, n)))} onPark={() => setOrder(null)} onLine={(line) => setModal({ kind: 'line', line })}
           onPrintBill={() => run(async () => { await api.printReceipt(order.id); setToastOk('Bill sent to the printer'); })}
-          onDiscount={() => setModal({ kind: 'discount' })} /> :
+          onDiscount={() => setModal({ kind: 'discount' })} onAllergy={() => setModal({ kind: 'allergy' })} /> :
           <div className="empty">Pick a bill or tap a product to start a bar sale</div>}
         <div className="totals">
           {order && order.order_type === 'table' && (
@@ -317,9 +360,9 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
             <div className="pin-title">{sizes.name}</div>
             <div className="size-grid">
               {sizes.items.map((i) => (
-                <button key={i.plu} className="size" disabled={busy} onClick={() => { setSizes(null); add(i); }}>
+                <button key={i.plu} className={`size ${soldOut(limitOf(i.plu)) ? 'soldout' : ''}`} disabled={busy} onClick={() => { setSizes(null); add(i); }}>
                   <span className="size-name">{i.measure ?? i.name}</span>
-                  <span className="pprice">{money(i.price_pence)}{i.sold_by_weight ? '/kg' : ''}</span>
+                  <span className="pprice">{money(i.price_pence)}{i.sold_by_weight ? '/kg' : ''}<LimitTag limit={limitOf(i.plu)} /></span>
                 </button>
               ))}
             </div>
@@ -341,6 +384,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
       })} />}
 
       {modal?.kind === 'line' && order && <LineSheet line={modal.line} allergens={menu.find((i) => i.plu === modal.line.plu)?.allergens} error={modalError} onCancel={() => setModal(null)}
+        quickNotes={notesFor(notes, modal.line.course, menu.find((i) => i.plu === modal.line.plu)?.category)} seats={order.order_type === 'table' ? Math.max(order.covers ?? 0, 6) : 0}
         onVoid={() => setModal({ kind: 'void', line: modal.line })}
         onChange={(change) => runInModal(async () => {
           const o = await api.editLine(order.id, modal.line.id, change);
@@ -375,7 +419,8 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
       {modal?.kind === 'nosale' && <NoSale me={me} error={modalError} onCancel={() => setModal(null)}
         onConfirm={(reason, pin) => runInModal(async () => { await api.noSale(reason, pin); setModal(null); setToast('Drawer opened. Recorded in the journal.'); })} />}
 
-      {modal?.kind === 'pay' && order && <Pay remaining={remaining} card={me.card} error={modalError} onCancel={() => setModal(null)}
+      {modal?.kind === 'pay' && order && <Pay remaining={split ? Math.min(split.amount, remaining) : remaining} card={me.training ? undefined : me.card} error={modalError}
+        onCancel={() => { setSplit(null); setModal(null); }} onSplit={order.status === 'open' && remaining > 0 && !split ? () => setModal({ kind: 'split' }) : undefined}
         onCard={(amountPence) => runInModal(async () => {
           const r = await api.cardStart(order.id, amountPence);
           setModal({ kind: 'card', attempt: r.attempt });
@@ -412,11 +457,66 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
       {modal?.kind === 'allergens' && <AllergenFinder menu={menu} onClose={() => setModal(null)} />}
       {modal?.kind === 'clock' && <Clock onClose={() => setModal(null)} />}
       {modal?.kind === 'cash' && <Cash me={me} onClose={() => setModal(null)} onToast={setToastOk} />}
-      {modal?.kind === 'recent' && <RecentBills me={me} onClose={() => setModal(null)} onToast={setToast} />}
+      {modal?.kind === 'recent' && <RecentBills me={me} onClose={() => setModal(null)} onToast={setToast}
+        onReopened={(o) => { setOrder(o); setModal(null); refreshOrders(); setToastOk(`${o.bill_ref ?? 'Bill'} reopened. Recorded in the journal.`); }} />}
 
       {modal?.kind === 'card' && order && <CardWait me={me} attempt={modal.attempt}
         onApproved={(o) => run(() => afterPayment(o, 0))}
         onBack={() => setModal({ kind: 'pay' })} />}
+
+      {modal?.kind === 'functions' && <FunctionsMenu me={me} order={order} onClose={() => setModal(null)} onPick={(f: FunctionId) => {
+        if (f === 'tables') setModal({ kind: hasPlan ? 'plan' : 'new' });
+        else if (f === 'takeaway') run(async () => { setOrder(await api.open('takeaway')); setModal(null); refreshOrders(); });
+        else if (f === 'bills') setModal({ kind: 'recent' });
+        else setModal({ kind: f } as Modal);
+      }} />}
+      {modal?.kind === 'options' && <OptionsPicker item={modal.item} groups={groups} onCancel={() => setModal(null)}
+        onAdd={(mods) => add(modal.item, { mods })} />}
+      {modal?.kind === 'allergy' && order && <AllergyTags order={order} menu={menu} error={modalError} onCancel={() => setModal(null)}
+        onSave={(list) => runInModal(async () => { setOrder(await api.setAllergies(order.id, list)); setModal(null); })} />}
+      {modal?.kind === 'allergywarn' && (
+        <div className="overlay"><div className="dialog centre-text">
+          <div className="pin-title">Allergy on this bill</div>
+          <div className="pin-error">{modal.item.name} contains or may contain {modal.hit.join(', ')}.</div>
+          <div className="pin-hint">Check with the guest and the kitchen before adding it.</div>
+          <div className="row-btns">
+            <button className="btn wide" onClick={() => setModal(null)}>Don't add</button>
+            <button className="btn wide danger" onClick={() => add(modal.item, modal.extra, { allergy: true })}>Add anyway</button>
+          </div>
+        </div></div>
+      )}
+      {modal?.kind === 'c25' && <Challenge25 name={modal.item.name} onCancel={() => setModal(null)}
+        onRefuse={() => setModal({ kind: 'refusal' })}
+        onOk={() => run(async () => {
+          const o = order ?? await api.open('bar');
+          const checked = await api.ageChecked(o.id);
+          await addTo(checked, modal.item, modal.extra);
+        })} />}
+      {modal?.kind === 'licence' && <LicenceBlock me={me} name={modal.item.name} error={modalError} onCancel={() => setModal(null)}
+        onAllow={(reason, pin) => runInModal(async () => {
+          const o = order ?? await api.open('bar');
+          const allowed = await api.licenceOverride(o.id, reason, pin);
+          setOrder(allowed);
+          if (me.site.challenge25 !== false && !allowed.age_checked_by) setModal({ kind: 'c25', item: modal.item, extra: modal.extra });
+          else await addTo(allowed, modal.item, modal.extra);
+        })} />}
+      {modal?.kind === 'refusal' && <Refusal error={modalError} onCancel={() => setModal(null)}
+        onSave={(reason, note) => runInModal(async () => { await api.refusal(reason, note); setModal(null); setToastOk('Refusal recorded in the register.'); })} />}
+      {modal?.kind === 'split' && order && <SplitBill order={order} onCancel={() => setModal(null)}
+        onPay={(amount, lineIds) => { setSplit({ amount, lineIds }); setModal({ kind: 'pay' }); }} />}
+      {modal?.kind === 'moveitems' && order && <MoveItems order={order} open={orders} error={modalError} onCancel={() => setModal(null)}
+        onMove={(lineIds, to) => runInModal(async () => {
+          const r = await api.moveLines(order.id, lineIds, to);
+          setOrder(r.from); setModal(null); refreshOrders();
+          setToastOk(`Moved to ${tableName(r.to.table_label, r.to.order_type)}. Recorded in the journal.`);
+        })} />}
+      {modal?.kind === 'join' && order && <JoinTables order={order} open={orders} error={modalError} onCancel={() => setModal(null)}
+        onJoin={(fromId) => runInModal(async () => { setOrder(await api.merge(fromId, order.id)); setModal(null); refreshOrders(); setToastOk('Tables joined. Recorded in the journal.'); })} />}
+      {modal?.kind === 'handover' && order && <HandOver order={order} error={modalError} onCancel={() => setModal(null)}
+        onPick={(id) => runInModal(async () => { const o = await api.transfer(order.id, id); setOrder(o); setModal(null); setToastOk(`Handed to ${o.server_name}.`); })} />}
+      {modal?.kind === 'soldout' && <SoldOut menu={menu} onClose={() => setModal(null)} onChanged={refreshLimits} />}
+      {modal?.kind === 'email' && <EmailReceipt error={modalError} busy={busy} onCancel={() => setModal(null)}
+        onSend={(email) => runInModal(async () => { await api.emailReceipt(modal.orderId, email); setModal(null); setToastOk('Receipt emailed.'); })} />}
 
       {modal?.kind === 'done' && (
         <div className="overlay" onClick={() => setModal(null)}>
@@ -426,6 +526,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
             {modal.change > 0 && <div className="change">Change {money(modal.change)}</div>}
             <div className="row-btns" onClick={(e) => e.stopPropagation()}>
               <button className="btn wide" onClick={() => run(async () => { await api.printReceipt(modal.orderId); setToastOk('Receipt sent to the printer'); setModal(null); })}>Print receipt</button>
+              {me.email && !me.training && <button className="btn wide" onClick={() => setModal({ kind: 'email', orderId: modal.orderId })}>Email receipt</button>}
               <button className="btn primary wide" onClick={() => setModal(null)}>Done</button>
             </div>
           </div>
@@ -435,9 +536,9 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   );
 }
 
-function Basket({ order, onLine, onPark, onPrintBill, onDiscount, onMove, onCovers }: {
+function Basket({ order, onLine, onPark, onPrintBill, onDiscount, onMove, onCovers, onAllergy }: {
   order: Order; onLine: (l: Line) => void; onPark: () => void; onPrintBill: () => void; onDiscount: () => void;
-  onMove?: () => void; onCovers: (n: number) => void;
+  onMove?: () => void; onCovers: (n: number) => void; onAllergy: () => void;
 }) {
   const groups = useMemo(() => COURSES.map((c) => ({ ...c, lines: order.lines.filter((l) => l.course === c.id) }))
     .filter((g) => g.lines.length > 0), [order]);
@@ -465,6 +566,10 @@ function Basket({ order, onLine, onPark, onPrintBill, onDiscount, onMove, onCove
           <button className="btn ghost small-btn" onClick={onPark}>Park</button>
         </span>
       </div>
+      {order.training && <div className="allergy-banner training">TRAINING BILL</div>}
+      {order.allergies?.length ? <button className="allergy-banner" onClick={onAllergy}>ALLERGY: {order.allergies.join(', ')}</button>
+        : order.status === 'open' && <button className="allergy-add" onClick={onAllergy}>+ Guest allergy</button>}
+      {order.server_name && order.server_name && order.server_id !== order.opened_by && <div className="muted small">Server: {order.server_name}</div>}
       {groups.map((g) => (
         <div key={g.id}>
           <div className="course"><span>{g.label}</span>{state(g.lines) && <span className={`course-state ${state(g.lines)}`}>{state(g.lines) === 'away' ? 'Away' : 'Held'}</span>}</div>
@@ -473,6 +578,9 @@ function Basket({ order, onLine, onPark, onPrintBill, onDiscount, onMove, onCove
               onClick={() => onLine(l)}>
               <span className="qty">{l.qty}</span>
               <span className="lname">{l.name}
+                {(l.modifiers ?? []).map((m) => <span key={m.id} className="note mod">+ {m.name}{m.price > 0 ? ` ${money(m.price)}` : ''}</span>)}
+                {l.seat ? <span className="note">Seat {l.seat}</span> : null}
+                {l.split_paid_at ? <span className="note paid-note">Paid separately</span> : null}
                 {l.weight_g ? <span className="note">{(l.weight_g / 1000).toFixed(3)} kg @ {money(l.price_per_kg_pence ?? 0)}/kg{l.weight_source === 'typed' ? ' · typed' : ''}</span> : null}
                 {l.note && <span className="note">{l.note}</span>}
                 {l.status === 'voided' && <span className="note">Void: {l.void_reason}</span>}</span>
@@ -503,9 +611,9 @@ function AwayButton({ next, disabled, onAway, onPick }: { next: FoodCourse | nul
   );
 }
 
-function LineSheet({ line, allergens, error, onChange, onVoid, onCancel }: {
-  allergens?: import('./api').Allergens | null;
-  line: Line; error: string | null; onChange: (c: { course?: Course; note?: string }) => void; onVoid: () => void; onCancel: () => void;
+function LineSheet({ line, allergens, error, onChange, onVoid, onCancel, quickNotes, seats }: {
+  allergens?: import('./api').Allergens | null; quickNotes: string[]; seats: number;
+  line: Line; error: string | null; onChange: (c: { course?: Course; note?: string; seat?: number | null }) => void; onVoid: () => void; onCancel: () => void;
 }) {
   const [note, setNote] = useState(line.note ?? '');
   const kind = line.course === 'drinks' ? 'drink' : 'food';
@@ -526,7 +634,7 @@ function LineSheet({ line, allergens, error, onChange, onVoid, onCancel }: {
         {line.sent_at ? <div className="muted small">{line.note ? `“${line.note}”. ` : ''}Notes are locked once the item has been sent.</div> : (
           <>
             <div className="chips">
-              {QUICK_NOTES[kind].map((n) => (
+              {quickNotes.map((n) => (
                 <button key={n} className={`chip ${note.split(', ').includes(n) ? 'on' : ''}`} onClick={() => toggle(n)}>{n}</button>
               ))}
             </div>
@@ -535,6 +643,16 @@ function LineSheet({ line, allergens, error, onChange, onVoid, onCancel }: {
             <button className="btn primary wide" disabled={note === (line.note ?? '')} onClick={() => onChange({ note })}>Save note</button>
           </>
         )}
+
+        {(line.modifiers ?? []).length > 0 && <div className="muted small">Options: {line.modifiers!.map((m) => m.name).join(', ')}</div>}
+        {seats > 0 && <>
+          <div className="side-head">Seat</div>
+          <div className="chips">
+            {Array.from({ length: seats }, (_, i) => i + 1).map((n) => (
+              <button key={n} className={`chip ${line.seat === n ? 'on' : ''}`} onClick={() => onChange({ seat: line.seat === n ? null : n })}>{n}</button>
+            ))}
+          </div>
+        </>}
 
         <div className="side-head">Course</div>
         {line.away_at ? <div className="muted small">This course has been called, so it can't move.</div> : (
@@ -616,8 +734,8 @@ function NoSale({ me, error, onConfirm, onCancel }: { me: Me; error: string | nu
   return <ReasonThenApproval me={me} error={error} title="Open drawer, no sale" reasons={['Change for float', 'Cash lift', 'Petty cash', 'Till check']} onConfirm={onConfirm} onCancel={onCancel} />;
 }
 
-function Pay({ remaining, card, error, onPay, onCard, onCancel }: {
-  remaining: number; card?: Me['card']; error: string | null; onCancel: () => void;
+function Pay({ remaining, card, error, onPay, onCard, onCancel, onSplit }: {
+  remaining: number; card?: Me['card']; error: string | null; onCancel: () => void; onSplit?: () => void;
   onPay: (p: { tender: 'cash'; amountPence: number; tenderedPence?: number }) => void;
   onCard: (amountPence: number) => void;
 }) {
@@ -661,15 +779,24 @@ function Pay({ remaining, card, error, onPay, onCard, onCancel }: {
             </button>
           </div>
         </div>
-        <button className="btn wide" onClick={onCancel}>Back</button>
+        <div className="row-btns">
+          {onSplit && <button className="btn wide" onClick={onSplit}>Split the bill</button>}
+          <button className="btn wide" onClick={onCancel}>Back</button>
+        </div>
       </div>
     </div>
   );
 }
 
+const soldOut = (l: ItemLimit | undefined) => !!l && (l.remaining === null || l.remaining === 0);
+function LimitTag({ limit }: { limit: ItemLimit | undefined }) {
+  if (!limit) return null;
+  return <span className="limit-tag">{soldOut(limit) ? ' · SOLD OUT' : ` · ${limit.remaining} left`}</span>;
+}
+
 /** The site's till layout: pages of buttons in the places a manager set in the back office. */
-function LayoutGrid({ layout, menu, page, onPage, disabled, onAdd, onSizes }: {
-  layout: MenuLayout; menu: MenuItem[]; page: number; onPage: (n: number) => void; disabled: boolean;
+function LayoutGrid({ layout, menu, limits, page, onPage, disabled, onAdd, onSizes }: {
+  layout: MenuLayout; menu: MenuItem[]; limits: ItemLimit[]; page: number; onPage: (n: number) => void; disabled: boolean;
   onAdd: (i: MenuItem) => void; onSizes: (t: Tile) => void;
 }) {
   const p = layout.pages[Math.min(page, layout.pages.length - 1)];
@@ -703,9 +830,9 @@ function LayoutGrid({ layout, menu, page, onPage, disabled, onAdd, onSizes }: {
               <span className="pprice">{sizes.length} sizes · from {money(sizes[0]!.price_pence)}</span>
             </button>
           ) : (
-            <button key={pos} className="product" style={style} disabled={disabled} onClick={() => onAdd(item)}>
+            <button key={pos} className={`product ${soldOut(limits.find((l) => l.plu === item.plu)) ? 'soldout' : ''}`} style={style} disabled={disabled} onClick={() => onAdd(item)}>
               <span className="pname">{b.label ?? item.name}</span>
-              <span className="pprice">{money(item.price_pence)}{item.sold_by_weight ? '/kg' : ''}</span>
+              <span className="pprice">{money(item.price_pence)}{item.sold_by_weight ? '/kg' : ''}<LimitTag limit={limits.find((l) => l.plu === item.plu)} /></span>
             </button>
           );
         })}

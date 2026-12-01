@@ -10,9 +10,11 @@ import { refundRoutes } from './refunds.js';
 import { discountRoutes } from './discounts.js';
 import { cashRoutes } from './cash.js';
 import { tableRoutes } from './tables.js';
+import { functionRoutes } from './functions.js';
+import type { Mailer } from '../lib/mailer.js';
 import { readBarcode } from '../lib/barcode.js';
 import { queueTickets } from '../print/queue.js';
-import { readTicket, receiptTicket } from '../print/tickets.js';
+import { readTicket, receiptTicket, type ReceiptData } from '../print/tickets.js';
 
 const Uuid = z.uuid();
 const Reason = z.string().trim().min(3).max(140);
@@ -33,6 +35,8 @@ const AddLine = z.object({
   note: z.string().trim().min(1).max(140).optional(),
   // Weighed items typed in by hand (scanned labels use /scan).
   weightG: z.number().int().min(1).max(50000).optional(),
+  // Chosen options (cooking, sauces, sides); the database checks them and adds their prices.
+  modifierIds: z.array(z.number().int().positive()).max(20).optional(),
 }).strict();
 const Scan = z.object({ idempotencyKey: Uuid, code: z.string().trim().min(8).max(14) }).strict();
 
@@ -49,7 +53,8 @@ const TakePayment = z.object({
 const EditLine = z.object({
   course: z.enum(['none', 'drinks', 'small', 'large', 'dessert']).optional(),
   note: z.string().trim().max(140).optional(),
-}).strict().refine((b) => b.course !== undefined || b.note !== undefined, 'nothing to change');
+  seat: z.number().int().min(1).max(99).nullable().optional(),
+}).strict().refine((b) => b.course !== undefined || b.note !== undefined || b.seat !== undefined, 'nothing to change');
 
 const Away = z.object({ course: z.enum(['small', 'large', 'dessert']).optional() }).strict();
 const RemoveService = z.object({ reason: Reason, approverPin: Pin.optional() }).strict();
@@ -68,7 +73,7 @@ function ctxOf(req: FastifyRequest): ActorContext {
   return { siteId: req.device!.siteId, deviceId: req.device!.id, staffId: req.staff!.id };
 }
 
-export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; auth: Auth; dojo: Dojo | null; cardTestMode: boolean; cardCheckSeconds: number; hooks?: { cardSweep?: (idle?: number) => Promise<number> } }) {
+export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; auth: Auth; dojo: Dojo | null; mailer?: Mailer | null; cardTestMode: boolean; cardCheckSeconds: number; hooks?: { cardSweep?: (idle?: number) => Promise<number> } }) {
   const { pool, auth, dojo } = opts;
   app.addHook('preHandler', auth.staffHook);
 
@@ -101,6 +106,9 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
   async function loadOrder(c: pg.PoolClient, id: string) {
     const o = await c.query(
       `select id, order_type, table_label, covers, status, opened_by, opened_at, closed_at, service_charge_bp, bill_no,
+              allergies, training, licence_override_by, licence_override_reason, age_checked_by,
+              coalesce(server_id, opened_by) as server_id,
+              (select display_name from staff where staff.id = coalesce(guest_order.server_id, guest_order.opened_by)) as server_name,
               (select code from site where site.id = guest_order.site_id) || '-' || bill_no as bill_ref,
               service_removed_reason, order_lines_total(id) as items_pence, order_service(id) as service_pence,
               order_discount_total(id) as discount_pence, order_due(id) as due_pence, order_paid(id) as paid_pence
@@ -109,6 +117,7 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
     const lines = await c.query(
       `select id, plu, name, qty, unit_price_pence, line_total_pence, vat_rate_bp, course, note, status,
               service_charge_exempt, sent_at, away_at, weight_g, weight_source, price_per_kg_pence, scan_code,
+              seat, split_paid_at, modifiers, modifier_pence,
               added_by, added_at, voided_by, void_approved_by, void_reason,
               coalesce(a.discount, 0) as discount_pence, coalesce(a.net, 0) as net_pence
          from order_line left join order_line_amounts($1) a on a.line_id = order_line.id
@@ -134,6 +143,7 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
   discountRoutes(app, { pool, auth, ctxOf, loadOrder });
   cashRoutes(app, { pool, auth, ctxOf });
   tableRoutes(app, { pool, ctxOf, loadOrder });
+  functionRoutes(app, { pool, auth, ctxOf, loadOrder, approverFor, managerFor, receiptData, mailer: opts.mailer ?? null });
 
   // A scanned barcode: a scale label (product and weight) or a packaged item's own barcode.
   app.post('/v1/orders/:id/scan', async (req) => {
@@ -181,7 +191,9 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
     const { rows } = await pool.query(
       `select p.plu, coalesce(sp.name_override, p.name) as name,
               coalesce(sp.price_pence, p.master_price_pence) as price_pence, p.default_course as course,
-              coalesce(p.category, 'Other') as category, p.measure, p.sold_by_weight,
+              coalesce(p.category, 'Other') as category, p.measure, p.sold_by_weight, p.alcohol,
+              coalesce((select array_agg(pmg.group_id order by pmg.sort, pmg.group_id) from product_modifier_group pmg
+                          join modifier_group mg on mg.id = pmg.group_id and mg.active where pmg.product_id = p.id), '{}') as modifier_groups,
               (select jsonb_build_object('contains', pa.contains, 'may_contain', pa.may_contain, 'missing', pa.missing, 'free_from', pa.does_not_contain,
                       'vegetarian', pa.vegetarian, 'vegan', pa.vegan) from product_allergen pa where pa.plu = p.plu) as allergens,
               -- Sizes of the same drink share one till button: the name without its measure.
@@ -207,7 +219,19 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
           where p.layout_id = $1 group by p.id order by p.sort, p.id`, [lay.id])).rows;
       layout = { ...lay, pages: pages.map((pg) => ({ ...pg, buttons: (pg.buttons as { plu: number }[]).filter((b) => sold.has(b.plu)) })) };
     }
-    return { items: rows, layout };
+    // Options (cooking, sauces, sides) and quick notes, and what has sold out today.
+    const groups = (await pool.query(
+      `select g.id, g.name, g.min_choices, g.max_choices,
+              coalesce(json_agg(json_build_object('id', o.id, 'name', o.name, 'price_pence', o.price_pence) order by o.sort, o.id)
+                         filter (where o.id is not null), '[]') as options
+         from modifier_group g left join modifier_option o on o.group_id = g.id and o.active
+        where g.active group by g.id order by g.id`)).rows;
+    const notes = (await pool.query(`select applies_to, text from preset_note where active order by applies_to, sort, id`)).rows;
+    const limits = await withTx(pool, ctxOf(req), async (c) => (await c.query(
+      `select p.plu, l.remaining, l.until_date from item_limit l join product p on p.id = l.product_id
+        where item_limit_live(l)`)).rows);
+    const alcoholNow = (await pool.query<{ ok: boolean }>(`select alcohol_allowed_now($1) as ok`, [req.device!.siteId])).rows[0]?.ok ?? true;
+    return { items: rows, layout, modifierGroups: groups, notes, limits, alcoholAllowedNow: alcoholNow };
   });
 
   app.post('/v1/orders', async (req) => {
@@ -230,7 +254,9 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
   app.get('/v1/me', async (req) => ({
     staff: { id: req.staff!.id, name: req.staff!.name, role: req.staff!.role },
     device: { id: req.device!.id, name: req.device!.name, siteId: req.device!.siteId },
-    site: (await pool.query('select code, name from site where id = $1', [req.device!.siteId])).rows[0],
+    site: (await pool.query('select code, name, challenge25, service_removal_pin from site where id = $1', [req.device!.siteId])).rows[0],
+    training: (await pool.query<{ training: boolean }>('select training from device where id = $1', [req.device!.id])).rows[0]?.training ?? false,
+    email: !!opts.mailer,
     card: await withTx(pool, ctxOf(req), async (c) => ({
       // The till shows "Card machine" only when Dojo is connected and this till has a machine.
       available: !!dojo && !!(await c.query(`select dojo_terminal_id from device where id = app_device()`)).rows[0]?.dojo_terminal_id,
@@ -260,11 +286,11 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
       const ins = await c.query(
         `insert into order_line (order_id, site_id, idempotency_key, product_id, plu, name, qty, unit_price_pence,
                                  vat_code, vat_rate_bp, service_charge_exempt, course, note, added_by, added_device,
-                                 weight_g, weight_source)
-         values ($1, app_site(), $2, $3, 0, '', $4, 0, '', 0, false, $5, $6, 0, app_device(), $7, $8)
+                                 weight_g, weight_source, modifier_ids)
+         values ($1, app_site(), $2, $3, 0, '', $4, 0, '', 0, false, $5, $6, 0, app_device(), $7, $8, $9)
          on conflict (order_id, idempotency_key) do nothing returning id`,
         [id, body.idempotencyKey, product.rows[0].id, body.qty, body.course ?? null, body.note ?? null,
-         body.weightG ?? null, body.weightG ? 'typed' : null]);
+         body.weightG ?? null, body.weightG ? 'typed' : null, body.modifierIds ?? []]);
       if (!ins.rows[0]) {
         const prior = await c.query(`select plu, qty from order_line where order_id = $1 and idempotency_key = $2`,
           [id, body.idempotencyKey]);
@@ -298,9 +324,10 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
     return withTx(pool, ctxOf(req), async (c) => {
       const upd = await c.query(
         `update order_line set course = coalesce($3, course),
-                note = case when $4::text is null then note else nullif($4, '') end
+                note = case when $4::text is null then note else nullif($4, '') end,
+                seat = case when $5 then $6::smallint else seat end
           where id = $2 and order_id = $1 and status = 'active' returning id`,
-        [id, lineId, body.course ?? null, body.note ?? null]);
+        [id, lineId, body.course ?? null, body.note ?? null, body.seat !== undefined, body.seat ?? null]);
       if (!upd.rows[0]) throw new HttpError(404, 'not_found', 'Line not found');
       return loadOrder(c, id);
     });
@@ -353,7 +380,9 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
     const id = Uuid.parse((req.params as { id: string }).id);
     const body = RemoveService.parse(req.body);
     return withTx(pool, ctxOf(req), async (c) => {
-      const approver = await approverFor(c, req, body.approverPin);
+      // Each site chooses whether removing service charge needs a supervisor's PIN.
+      const needsPin = (await c.query<{ p: boolean }>(`select service_removal_pin as p from site where id = app_site()`)).rows[0]?.p ?? true;
+      const approver = needsPin ? await approverFor(c, req, body.approverPin) : null;
       const upd = await c.query(
         `update guest_order set service_charge_bp = 0, service_removed_approved_by = $2, service_removed_reason = $3
           where id = $1 and service_charge_bp <> 0 returning id`, [id, approver, body.reason]);
@@ -431,32 +460,41 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
     return items.filter((x) => x.pence > 0);
   }
 
+  /** Everything on a bill or receipt, for printing or emailing. */
+  async function receiptData(c: pg.PoolClient, id: string): Promise<Omit<ReceiptData, 'language' | 'columns'>> {
+    const order = await loadOrder(c, id) as Record<string, unknown> & { lines: Record<string, unknown>[]; payments: Record<string, unknown>[] };
+    const vat = (await c.query<{ id: string; vat_code: string; vat_rate_bp: number }>(
+      `select id, vat_code, vat_rate_bp from order_line where order_id = $1`, [id])).rows;
+    const codeOf = new Map(vat.map((v) => [v.id, v]));
+    const label = order.table_label as string | null;
+    return {
+      site: await siteDetails(c), server: (order.server_name as string | null) ?? '', at: new Date(), final: order.status === 'closed',
+      training: order.training as boolean,
+      table: label ? (/^\d+$/.test(label) ? `Table ${label}` : label) : order.order_type === 'bar' ? 'Bar' : 'Takeaway',
+      orderRef: `Bill ${order.bill_ref as string}`,
+      lines: order.lines.filter((l) => l.status === 'active').map((l) => {
+        // Options that cost extra are shown on the receipt; free ones (cooking, no ice) are not.
+        const paid = ((l.modifiers ?? []) as { name: string; price: number }[]).filter((m) => m.price > 0).map((m) => m.name);
+        const base = l.weight_g ? `${l.name} ${((l.weight_g as number) / 1000).toFixed(3)}kg @ £${((l.price_per_kg_pence as number) / 100).toFixed(2)}/kg` : l.name as string;
+        return {
+          qty: l.qty as number, name: paid.length ? `${base} (+ ${paid.join(', ')})` : base,
+          total_pence: l.line_total_pence as number, net_pence: l.net_pence as number,
+          vat_code: codeOf.get(l.id as string)!.vat_code, vat_rate_bp: codeOf.get(l.id as string)!.vat_rate_bp };
+      }),
+      discounts: discountLines(order),
+      itemsPence: order.items_pence as number, servicePence: order.service_pence as number, serviceBp: order.service_charge_bp as number,
+      totalPence: order.due_pence as number,
+      payments: order.payments.map((p) => ({ tender: p.tender as string, amount_pence: p.amount_pence as number, change_pence: p.change_pence as number })),
+    };
+  }
+
   // Prints the bill (open) or the VAT receipt (closed) on the till's receipt printer.
   app.post('/v1/orders/:id/receipt', async (req) => {
     const id = Uuid.parse((req.params as { id: string }).id);
     return withTx(pool, ctxOf(req), async (c) => {
-      const order = await loadOrder(c, id) as Record<string, unknown> & { lines: Record<string, unknown>[]; payments: Record<string, unknown>[] };
+      const data = await receiptData(c, id);
       const printer = await receiptPrinter(c);
-      const server = (await c.query(`select display_name from staff where id = $1`, [order.opened_by])).rows[0]?.display_name ?? '';
-      const vat = (await c.query<{ id: string; vat_code: string; vat_rate_bp: number }>(
-        `select id, vat_code, vat_rate_bp from order_line where order_id = $1`, [id])).rows;
-      const codeOf = new Map(vat.map((v) => [v.id, v]));
-      const label = order.table_label as string | null;
-      const body = receiptTicket({
-        site: await siteDetails(c), server, at: new Date(), final: order.status === 'closed',
-        table: label ? (/^\d+$/.test(label) ? `Table ${label}` : label) : order.order_type === 'bar' ? 'Bar' : 'Takeaway',
-        orderRef: `Bill ${order.bill_ref as string}`,
-        lines: order.lines.filter((l) => l.status === 'active').map((l) => ({
-          qty: l.qty as number,
-          name: l.weight_g ? `${l.name} ${((l.weight_g as number) / 1000).toFixed(3)}kg @ £${((l.price_per_kg_pence as number) / 100).toFixed(2)}/kg` : l.name as string,
-          total_pence: l.line_total_pence as number, net_pence: l.net_pence as number,
-          vat_code: codeOf.get(l.id as string)!.vat_code, vat_rate_bp: codeOf.get(l.id as string)!.vat_rate_bp })),
-        discounts: discountLines(order),
-        itemsPence: order.items_pence as number, servicePence: order.service_pence as number, serviceBp: order.service_charge_bp as number,
-        totalPence: order.due_pence as number,
-        payments: order.payments.map((p) => ({ tender: p.tender as string, amount_pence: p.amount_pence as number, change_pence: p.change_pence as number })),
-        language: printer.language, columns: printer.columns,
-      });
+      const body = receiptTicket({ ...data, language: printer.language, columns: printer.columns });
       await c.query(`insert into print_job (site_id, printer_id, kind, order_id, body) values (app_site(), $1, 'receipt', $2, $3)`, [printer.id, id, body]);
       return { printed: true };
     });

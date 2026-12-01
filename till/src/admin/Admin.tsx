@@ -8,11 +8,13 @@ import { Layouts } from './Layouts';
 import { Integrations } from './Integrations';
 import { WorkforcePage } from './Workforce';
 import { ImportPage, Products } from './Products';
+import { OptionsPage, RefusalsPage } from './Options';
 import './admin.css';
 
-type Page = 'products' | 'indicater' | 'workforce' | 'layouts' | 'tables' | 'discounts' | 'import' | 'staff' | 'devices' | 'printers' | 'sites' | 'reports' | 'managers' | 'activity';
+type Page = 'options' | 'refusals' | 'products' | 'indicater' | 'workforce' | 'layouts' | 'tables' | 'discounts' | 'import' | 'staff' | 'devices' | 'printers' | 'sites' | 'reports' | 'managers' | 'activity';
 const PAGES: { id: Page; label: string; adminOnly?: boolean }[] = [
   { id: 'products', label: 'Products & prices' },
+  { id: 'options', label: 'Options & notes' },
   { id: 'layouts', label: 'Till layouts' },
   { id: 'tables', label: 'Table plans' },
   { id: 'discounts', label: 'Discounts' },
@@ -23,6 +25,7 @@ const PAGES: { id: Page; label: string; adminOnly?: boolean }[] = [
   { id: 'devices', label: 'Tills & screens' },
   { id: 'printers', label: 'Printers' },
   { id: 'reports', label: 'Z reads' },
+  { id: 'refusals', label: 'Refusals register' },
   { id: 'sites', label: 'Sites & receipts' },
   { id: 'managers', label: 'Managers', adminOnly: true },
   { id: 'activity', label: 'Activity' },
@@ -73,6 +76,8 @@ export function Admin() {
       <main className="bo-main">
         <Guard onSignedOut={refresh}>
           {page === 'products' && <Products {...props} />}
+          {page === 'options' && <OptionsPage {...props} />}
+          {page === 'refusals' && <RefusalsPage {...props} />}
           {page === 'import' && <ImportPage {...props} />}
           {page === 'staff' && <Staff {...props} />}
           {page === 'devices' && <Devices {...props} />}

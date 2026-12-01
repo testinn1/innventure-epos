@@ -308,3 +308,64 @@ describe('Workforce in the back office', () => {
     await post(`/v1/admin/workforce/staff/${s.id}`, { userId: null }, adminCookie);
   });
 });
+
+describe('till functions in the back office', () => {
+  it('sets up options, links them to products, and edits quick notes', async () => {
+    const made = await post('/v1/admin/modifiers', { name: 'Cooking', minChoices: 1, maxChoices: 1, options: [{ name: 'Rare', pricePence: 0 }, { name: 'Medium', pricePence: 0 }], plus: [237713] }, adminCookie);
+    expect(made.statusCode).toBe(200);
+    const id = made.json().id;
+    let all = (await get('/v1/admin/modifiers', adminCookie)).json();
+    const g = all.groups.find((x: { id: number }) => x.id === id);
+    expect(g.options.map((o: { name: string }) => o.name)).toEqual(['Rare', 'Medium']);
+    expect(g.products.map((p: { plu: number }) => p.plu)).toEqual([237713]);
+    const upd = await post(`/v1/admin/modifiers/${id}`, { name: 'Cooking', minChoices: 1, maxChoices: 1,
+      options: [{ id: g.options[0].id, name: 'Rare', pricePence: 0, active: false }, { id: g.options[1].id, name: 'Medium', pricePence: 0 }, { name: 'Well done', pricePence: 0 }], plus: [] }, adminCookie);
+    expect(upd.statusCode).toBe(200);
+    all = (await get('/v1/admin/modifiers', adminCookie)).json();
+    expect(all.groups.find((x: { id: number }) => x.id === id).products).toEqual([]);
+    expect((await post(`/v1/admin/modifiers/${id}`, { name: 'Cooking', minChoices: 2, maxChoices: 1, options: [], plus: [] }, adminCookie)).statusCode).toBe(400);
+    expect((await post('/v1/admin/modifiers', { name: 'X', minChoices: 0, maxChoices: 1, options: [], plus: [] })).statusCode).not.toBe(200);
+    const note = all.notes[0];
+    expect((await post('/v1/admin/notes', { notes: [{ id: note.id, appliesTo: note.applies_to, text: 'Sauce on side', active: true }, { appliesTo: 'Steaks', text: 'Butterflied' }] }, adminCookie)).statusCode).toBe(200);
+    all = (await get('/v1/admin/modifiers', adminCookie)).json();
+    expect(all.notes.some((n: { applies_to: string; text: string }) => n.applies_to === 'Steaks' && n.text === 'Butterflied')).toBe(true);
+    const j = await owner.query(`select count(*)::int as n from journal where event like 'modifier.%'`);
+    expect(j.rows[0].n).toBeGreaterThan(3);
+  });
+
+  it('sets a product as alcohol, its takeaway VAT and options, journaled', async () => {
+    const p = (await get('/v1/admin/products/221413', adminCookie)).json().product;
+    const r = await post('/v1/admin/products/221413', { name: p.name, vat: 'STD', course: 'drinks', station: 'bar', masterPricePence: p.master_price_pence, alcohol: true, takeawayVat: 'ZERO' }, adminCookie);
+    expect(r.statusCode).toBe(200);
+    const after = (await get('/v1/admin/products/221413', adminCookie)).json().product;
+    expect(after).toMatchObject({ alcohol: true, takeaway_vat: 'ZERO' });
+    expect((await owner.query(`select 1 from journal where event = 'product.flags' and (data->>'plu')::int = 221413`)).rowCount).toBe(1);
+    await post('/v1/admin/products/221413', { name: p.name, vat: 'STD', course: 'drinks', station: 'bar', masterPricePence: p.master_price_pence, alcohol: false, takeawayVat: null }, adminCookie);
+  });
+
+  it('sets licensed hours, Challenge 25 and the service-charge PIN per site, and training per till', async () => {
+    expect((await post('/v1/admin/sites/RUSTY/licence', { hours: [{ dow: 5, opens: '10:00', closes: '00:30' }, { dow: 6, opens: '10:00', closes: '00:30' }] }, adminCookie)).statusCode).toBe(200);
+    expect((await post('/v1/admin/sites/RUSTY/licence', { hours: [{ dow: 5, opens: '25:00', closes: '00:30' }] }, adminCookie)).statusCode).toBe(400);
+    const site = (await get('/v1/admin/sites', adminCookie)).json().sites.find((s: { code: string }) => s.code === 'RUSTY');
+    expect(site.licence_hours).toEqual([{ dow: 5, opens: '10:00', closes: '00:30' }, { dow: 6, opens: '10:00', closes: '00:30' }]);
+    expect((await post('/v1/admin/sites/RUSTY/licence', { hours: [] }, adminCookie)).statusCode).toBe(200);
+    expect((await post('/v1/admin/sites/RUSTY', { legalName: null, address: null, phone: null, receiptFooter: null, vatNumber: null, serviceChargePercent: 10, challenge25: false, serviceRemovalPin: false }, adminCookie)).statusCode).toBe(200);
+    expect((await owner.query(`select challenge25, service_removal_pin from site where code = 'RUSTY'`)).rows[0]).toEqual({ challenge25: false, service_removal_pin: false });
+
+    const t = await till('RUSTY');
+    const o = (await t.call('POST', '/v1/orders', { orderType: 'bar' })).json();
+    expect((await post(`/v1/admin/devices/${t.dev.id}`, { training: true }, adminCookie)).statusCode).toBe(409);
+    await t.call('POST', `/v1/orders/${o.id}/close`);
+    expect((await post(`/v1/admin/devices/${t.dev.id}`, { training: true }, adminCookie)).statusCode).toBe(200);
+    expect((await t.call('GET', '/v1/me')).json().training).toBe(true);
+    await post(`/v1/admin/devices/${t.dev.id}`, { training: false }, adminCookie);
+    await post('/v1/admin/sites/RUSTY', { legalName: null, address: null, phone: null, receiptFooter: null, vatNumber: null, serviceChargePercent: 10, challenge25: true, serviceRemovalPin: true }, adminCookie);
+  });
+
+  it('lists refusals across sites', async () => {
+    const t = await till('RUSTY');
+    await t.call('POST', '/v1/refusals', { reason: 'drunk' });
+    const r = (await get('/v1/admin/refusals?site=RUSTY', adminCookie)).json();
+    expect(r.refusals[0]).toMatchObject({ site: 'RUSTY', reason: 'drunk' });
+  });
+});

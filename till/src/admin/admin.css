@@ -115,3 +115,9 @@
 .bo-tile span { font-size: 12px; opacity: .7; }
 .bo-tile b { font-size: 20px; }
 .bo-tile.bad { border-color: #d64545; background: #fdf0f0; }
+
+.bo-option-row { display: flex; gap: 8px; align-items: center; margin: 4px 0; }
+.bo-option-row input:not([type=checkbox]) { flex: 1; }
+.bo-notes-row { margin: 4px 0; font-size: 14px; }
+.bo-hours td { padding: 4px 8px; }
+.bo-hours input[type=time] { width: 120px; }

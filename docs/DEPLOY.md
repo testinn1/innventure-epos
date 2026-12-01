@@ -97,6 +97,24 @@ to Workforce people with exactly the same name), pick anyone left from the list,
 each site's team. Clock-ins made before someone is linked wait and go as soon as they are.
 The time sent is the server's time, never the till's.
 
+## Email receipts
+
+Email receipts stay off until both are set on `epos-api`:
+
+| Variable | Value |
+|---|---|
+| `SMTP_URL` | e.g. `smtps://receipts%40innventure.co.uk:APP-PASSWORD@smtp.gmail.com:465` (an app password for a Google Workspace mailbox made for receipts; `@` in the user name written as `%40`; mark sealed) |
+| `RECEIPT_FROM` | e.g. `Innventure <receipts@innventure.co.uk>` |
+
+Only a masked address (j***@example.com) is kept with each receipt.
+
+## Alcohol and licensed hours
+
+Products marked as alcohol get the Challenge 25 prompt and the licensed-hours block. Running
+the Tevalis import again sets the flag from Tevalis's IsAlcohol column; it can also be ticked
+per product. Licensed hours are set per site under Sites & receipts; a site with none set has
+no block.
+
 ## Admin tasks in production
 
 Run them inside the service so the owner address never leaves Railway:

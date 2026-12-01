@@ -2,9 +2,9 @@
 // course in large type, quantities first, notes and voids impossible to miss.
 import { Doc, type Language } from './escpos.js';
 
-export interface TicketLine { qty: number; name: string; note: string | null; course: string; called: boolean }
+export interface TicketLine { qty: number; name: string; note: string | null; course: string; called: boolean; mods?: string[]; allergens?: string[]; seat?: number | null }
 export interface TicketInfo {
-  table: string; server: string; at: Date; station: string;
+  table: string; server: string; at: Date; station: string; allergies?: string[];
   language: Language; columns: number;
 }
 
@@ -16,11 +16,18 @@ function header(d: Doc, title: string, info: TicketInfo) {
   d.align('centre').big(true).bold(true).text(info.table, { width: Math.floor(info.columns / 2) }).big(false)
     .text(title).bold(false).align('left')
     .pair(info.server, `${info.station.toUpperCase()}  ${time(info.at)}`).rule('=');
+  // A guest's allergy goes at the top, in red where the printer can, so it cannot be missed.
+  if (info.allergies?.length) {
+    d.red(true).bold(true).tall(true).hanging('ALLERGY: ', info.allergies.join(', ').toUpperCase()).tall(false).bold(false).red(false).rule('=');
+  }
 }
 
 function items(d: Doc, lines: TicketLine[]) {
   for (const l of lines) {
     d.tall(true).bold(true).hanging(`${String(l.qty).padStart(2)}  `, l.name).tall(false).bold(false);
+    if (l.seat) d.hanging('    ', `Seat ${l.seat}`);
+    for (const m of l.mods ?? []) d.bold(true).hanging('    ', `+ ${m}`).bold(false);
+    if (l.allergens?.length) d.red(true).bold(true).hanging('    ', `!! ${l.allergens.join(', ').toUpperCase()} !!`).bold(false).red(false);
     if (l.note) d.red(true).bold(true).hanging('    ', `** ${l.note.toUpperCase()} **`).bold(false).red(false);
   }
 }
@@ -80,7 +87,7 @@ export interface ReceiptSite {
 /** total_pence is the price shown; net_pence (after discounts) is what VAT is worked out on. */
 export interface ReceiptLine { qty: number; name: string; total_pence: number; net_pence?: number; vat_code: string; vat_rate_bp: number }
 export interface ReceiptData {
-  site: ReceiptSite; table: string; server: string; at: Date; final: boolean; orderRef: string;
+  site: ReceiptSite; table: string; server: string; at: Date; final: boolean; orderRef: string; training?: boolean;
   lines: ReceiptLine[]; discounts?: { name: string; pence: number }[]; itemsPence: number; servicePence: number; serviceBp: number; totalPence: number;
   payments: { tender: string; amount_pence: number; change_pence: number }[];
   language: Language; columns: number;
@@ -108,6 +115,7 @@ export function receiptTicket(r: ReceiptData): Buffer {
   const d = new Doc(r.columns, r.language);
   const w = r.columns;
   const logo = r.site.logo_bitmap && r.site.logo_width && r.site.logo_height && r.language === 'escpos';
+  if (r.training) d.align('centre').big(true).bold(true).text('TRAINING', { width: Math.floor(w / 2) }).big(false).text('Not a real sale - not a receipt').bold(false).rule('=');
   if (logo) d.image(r.site.logo_bitmap!, r.site.logo_width!, r.site.logo_height!);
   d.align('centre').bold(true);
   if (logo) d.text(r.site.name); else d.big(true).text(r.site.name, { width: Math.floor(w / 2) }).big(false);
@@ -140,7 +148,7 @@ export function receiptTicket(r: ReceiptData): Buffer {
     d.pair(`${letter.get(`${v.code}:${v.rate_bp}`)} ${rateLabel(v.code, v.rate_bp)} on ${gbp(v.gross)}`, `VAT ${gbp(v.vat)}`);
   }
   if (r.servicePence > 0) d.text('Service charge is optional and has no VAT.');
-  if (!r.final) d.feed(1).align('centre').bold(true).text('This is not a VAT receipt').bold(false).align('left');
+  if (!r.final || r.training) d.feed(1).align('centre').bold(true).text(r.training ? 'TRAINING - NOT A RECEIPT' : 'This is not a VAT receipt').bold(false).align('left');
   if (r.site.receipt_footer) d.feed(1).align('centre').text(r.site.receipt_footer).align('left');
   return d.cut().build();
 }

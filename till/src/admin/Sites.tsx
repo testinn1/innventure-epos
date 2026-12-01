@@ -28,6 +28,8 @@ export function Sites({ sites, onSignedOut, onSaved }: PageProps & { onSaved: ()
   );
 }
 
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
 function EditSite({ site, sites, onClose, onSaved, onLogo, onSignedOut }: { site: Site; sites: Site[]; onClose: () => void; onSaved: () => void; onLogo: () => void; onSignedOut: () => void }) {
   const act = useAction(onSignedOut);
   const [v, setV] = useState({
@@ -35,6 +37,12 @@ function EditSite({ site, sites, onClose, onSaved, onLogo, onSignedOut }: { site
     vatNumber: site.vat_number ?? '', receiptFooter: site.receipt_footer ?? '', service: String(site.service_charge_bp / 100),
     float: ((site.float_pence ?? 0) / 100).toFixed(2),
   });
+  const [c25, setC25] = useState(site.challenge25 ?? true);
+  const [svcPin, setSvcPin] = useState(site.service_removal_pin ?? true);
+  const [hours, setHours] = useState(() => DAYS.map((_, dow) => {
+    const h = site.licence_hours?.find((x) => x.dow === dow);
+    return { on: !!h, opens: h?.opens ?? '10:00', closes: h?.closes ?? '23:00' };
+  }));
   const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement>) => setV({ ...v, [k]: e.target.value });
   const copyFrom = sites.find((s) => s.code !== site.code && s.legal_name && s.vat_number);
   return (
@@ -44,7 +52,8 @@ function EditSite({ site, sites, onClose, onSaved, onLogo, onSignedOut }: { site
         if (!Number.isFinite(service) || service < 0 || service > 25) throw new Error('Service charge must be between 0 and 25%');
         const float = Math.round(Number(v.float) * 100);
         if (!Number.isFinite(float) || float < 0 || float > 1_000_000) throw new Error('Float must be between £0 and £10,000');
-        await adminCall('POST', `/sites/${site.code}`, { legalName: v.legalName, address: v.address, phone: v.phone, vatNumber: v.vatNumber, receiptFooter: v.receiptFooter, serviceChargePercent: service, floatPence: float });
+        await adminCall('POST', `/sites/${site.code}`, { legalName: v.legalName, address: v.address, phone: v.phone, vatNumber: v.vatNumber, receiptFooter: v.receiptFooter, serviceChargePercent: service, floatPence: float, challenge25: c25, serviceRemovalPin: svcPin });
+        await adminCall('POST', `/sites/${site.code}/licence`, { hours: hours.map((h, dow) => ({ dow, opens: h.opens, closes: h.closes, on: h.on })).filter((h) => h.on).map(({ on: _on, ...h }) => h) });
         onSaved();
       }); }}>
         {copyFrom && !v.legalName && <p><button type="button" className="bo-link" onClick={() => setV({ ...v, legalName: copyFrom.legal_name ?? '', vatNumber: copyFrom.vat_number ?? '' })}>Use the business name and VAT number from {copyFrom.name}</button></p>}
@@ -55,6 +64,15 @@ function EditSite({ site, sites, onClose, onSaved, onLogo, onSignedOut }: { site
         <label>Message at the bottom<input value={v.receiptFooter} maxLength={200} placeholder="Thank you for visiting" onChange={set('receiptFooter')} /></label>
         <label>Table service charge (%)<input inputMode="decimal" value={v.service} onChange={set('service')} /></label>
         <label>Standard float (£), left in the drawer at each Z read and carried over<input inputMode="decimal" value={v.float} onChange={set('float')} /></label>
+        <label className="bo-check"><input type="checkbox" checked={c25} onChange={(e) => setC25(e.target.checked)} /> Challenge 25 reminder the first time alcohol goes on a bill</label>
+        <label className="bo-check"><input type="checkbox" checked={svcPin} onChange={(e) => setSvcPin(e.target.checked)} /> Removing service charge needs a supervisor's PIN</label>
+        <div className="bo-muted">Licensed hours for alcohol. Days left unticked have no limit set on the tills; a closing time before the opening time is the next morning. A manager can allow alcohol on a bill outside these hours, with a reason.</div>
+        <table className="bo-table bo-hours"><tbody>{hours.map((h, dow) => (
+          <tr key={dow}>
+            <td><label className="bo-check"><input type="checkbox" checked={h.on} onChange={(e) => setHours(hours.map((x, i) => (i === dow ? { ...x, on: e.target.checked } : x)))} /> {DAYS[dow]}</label></td>
+            <td><input type="time" value={h.opens} disabled={!h.on} onChange={(e) => setHours(hours.map((x, i) => (i === dow ? { ...x, opens: e.target.value } : x)))} /></td>
+            <td><input type="time" value={h.closes} disabled={!h.on} onChange={(e) => setHours(hours.map((x, i) => (i === dow ? { ...x, closes: e.target.value } : x)))} /></td>
+          </tr>))}</tbody></table>
         {act.error && <div className="bo-error">{act.error}</div>}
         <div className="bo-actions"><button className="bo-btn primary" disabled={act.busy}>Save</button></div>
       </form>

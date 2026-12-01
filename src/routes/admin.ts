@@ -138,6 +138,9 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
 
   app.get('/v1/admin/sites', async (req) => asAdmin(req, async (c) => ({
     sites: (await c.query(`select id, code, name, site_type, service_charge_bp, float_pence, till_layout_id, active, legal_name, address, phone, vat_number, receipt_footer,
+                                  challenge25, service_removal_pin,
+                                  (select coalesce(json_agg(json_build_object('dow', h.dow, 'opens', to_char(h.opens, 'HH24:MI'), 'closes', to_char(h.closes, 'HH24:MI')) order by h.dow), '[]')
+                                     from site_licence_hours h where h.site_id = site.id) as licence_hours,
                                   encode(logo_bitmap, 'base64') as logo, logo_width, logo_height
                              from site order by name`)).rows,
   })));
@@ -151,11 +154,15 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
       vatNumber: z.string().trim().toUpperCase().transform((v) => v.replace(/\s/g, '')).pipe(z.string().regex(/^((GB)?\d{9}(\d{3})?)?$/, 'A VAT number is GB followed by 9 digits')).nullable().transform((v) => v || null),
       serviceChargePercent: z.number().min(0).max(25),
       floatPence: z.number().int().min(0).max(1_000_000).optional(),
+      challenge25: z.boolean().optional(),
+      serviceRemovalPin: z.boolean().optional(),
     }).strict().parse(req.body);
     return asAdmin(req, async (c) => {
       await c.query(`update site set legal_name = $2, address = $3, phone = $4, vat_number = $5, receipt_footer = $6, service_charge_bp = $7 where code = $1`,
         [code, b.legalName, b.address, b.phone, b.vatNumber, b.receiptFooter, Math.round(b.serviceChargePercent * 100)]);
       if (b.floatPence !== undefined) await c.query(`update site set float_pence = $2 where code = $1`, [code, b.floatPence]);
+      if (b.challenge25 !== undefined) await c.query(`update site set challenge25 = $2 where code = $1`, [code, b.challenge25]);
+      if (b.serviceRemovalPin !== undefined) await c.query(`update site set service_removal_pin = $2 where code = $1`, [code, b.serviceRemovalPin]);
       return { ok: true };
     });
   });
@@ -217,7 +224,9 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
     return asAdmin(req, async (c) => {
       const p = (await c.query(
         `select p.id, p.plu, p.name, p.category, p.measure, p.default_course as course, p.station, p.master_price_pence,
-                p.service_charge_exempt, p.sold_by_weight, p.active, vc.code as vat
+                p.service_charge_exempt, p.sold_by_weight, p.active, vc.code as vat, p.alcohol,
+                (select code from vat_code where id = p.takeaway_vat_code_id) as takeaway_vat,
+                coalesce((select array_agg(group_id order by sort, group_id) from product_modifier_group where product_id = p.id), '{}') as modifier_groups
            from product p join vat_code vc on vc.id = p.vat_code_id where p.plu = $1`, [plu])).rows[0];
       if (!p) throw new HttpError(404, 'not_found', 'No product with that PLU');
       const sites = (await c.query(
@@ -238,7 +247,27 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
     measure: z.string().trim().max(30).nullable().optional(),
     vat: z.enum(['STD', 'ZERO', 'NA', 'RED']), course: Course, station: Station, masterPricePence: Pence,
     serviceChargeExempt: z.boolean().default(false), active: z.boolean().default(true),
+    alcohol: z.boolean().optional(),
+    takeawayVat: z.enum(['STD', 'ZERO', 'NA', 'RED']).nullable().optional(),
+    modifierGroups: z.array(z.number().int().positive()).max(10).optional(),
   }).strict();
+
+  /** Alcohol flag, takeaway VAT and options: set only when sent, so older screens leave them alone. */
+  async function productExtras(c: pg.PoolClient, plu: number, b: z.infer<typeof ProductBody>) {
+    if (b.alcohol !== undefined || b.takeawayVat !== undefined) {
+      await c.query(`update product set alcohol = coalesce($2, alcohol),
+                            takeaway_vat_code_id = case when $3 then (select id from vat_code where code = $4) else takeaway_vat_code_id end
+                      where plu = $1`, [plu, b.alcohol ?? null, b.takeawayVat !== undefined, b.takeawayVat ?? null]);
+    }
+    if (b.modifierGroups !== undefined) {
+      const id = (await c.query<{ id: string }>(`select id from product where plu = $1`, [plu])).rows[0]!.id;
+      await c.query(`delete from product_modifier_group where product_id = $1 and not (group_id = any($2::int[]))`, [id, b.modifierGroups]);
+      for (const [i, g] of b.modifierGroups.entries()) {
+        await c.query(`insert into product_modifier_group (product_id, group_id, sort) values ($1, $2, $3)
+                       on conflict (product_id, group_id) do nothing`, [id, g, i]);
+      }
+    }
+  }
 
   app.post('/v1/admin/products', async (req) => {
     const b = ProductBody.extend({ plu: z.number().int().min(1).max(999_999_999) }).parse(req.body);
@@ -247,6 +276,7 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
         `insert into product (plu, name, category, vat_code_id, default_course, station, master_price_pence, service_charge_exempt, active, measure)
          select $1, $2, $3, id, $5, $6, $7, $8, $9, $10 from vat_code where code = $4`,
         [b.plu, b.name, b.category ?? null, b.vat, b.course, b.station, b.masterPricePence, b.serviceChargeExempt, b.active, b.measure || null]);
+      await productExtras(c, b.plu, b);
       return { plu: b.plu };
     });
   });
@@ -261,6 +291,7 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
                 measure = $10
           where plu = $1`, [plu, b.name, b.category ?? null, b.vat, b.course, b.station, b.masterPricePence, b.serviceChargeExempt, b.active, b.measure || null]);
       if (!r.rowCount) throw new HttpError(404, 'not_found', 'No product with that PLU');
+      await productExtras(c, plu, b);
       return { ok: true };
     });
   });
@@ -358,7 +389,7 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
 
   app.get('/v1/admin/devices', async (req) => asAdmin(req, async (c) => ({
     devices: (await c.query(
-      `select d.id, s.code as site, d.name, d.kind, d.station, d.created_at, d.enrolled_at, d.revoked_at, d.last_seen_at, d.receipt_printer_id, d.dojo_terminal_id,
+      `select d.id, s.code as site, d.name, d.kind, d.station, d.created_at, d.enrolled_at, d.revoked_at, d.last_seen_at, d.receipt_printer_id, d.dojo_terminal_id, d.training,
               (d.enrolled_at is null and d.enrol_expires_at > now()) as code_waiting
          from device d join site s on s.id = d.site_id order by s.name, d.kind, d.name`)).rows,
   })));
@@ -375,7 +406,8 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
     const b = z.object({
       receiptPrinterId: z.uuid().nullable().optional(),
       dojoTerminalId: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/).nullable().optional(),
-    }).strict().refine((v) => v.receiptPrinterId !== undefined || v.dojoTerminalId !== undefined, 'nothing to change').parse(req.body);
+      training: z.boolean().optional(),
+    }).strict().refine((v) => v.receiptPrinterId !== undefined || v.dojoTerminalId !== undefined || v.training !== undefined, 'nothing to change').parse(req.body);
     return asAdmin(req, async (c) => {
       // The printer must be a receipt printer at the same site as the till.
       if (b.receiptPrinterId) {
@@ -394,6 +426,12 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
       }
       if (b.receiptPrinterId !== undefined) await c.query(`update device set receipt_printer_id = $2 where id = $1`, [id, b.receiptPrinterId]);
       if (b.dojoTerminalId !== undefined) await c.query(`update device set dojo_terminal_id = $2 where id = $1`, [id, b.dojoTerminalId]);
+      if (b.training !== undefined) {
+        // Switching a till in or out of training with bills open on it would mix real and practice sales.
+        const open = await c.query<{ open: boolean }>(`select device_has_open_bills($1) as open`, [id]);
+        if (open.rows[0]?.open) throw new HttpError(409, 'not_allowed', 'Close the bills open on this till first');
+        await c.query(`update device set training = $2 where id = $1 and kind = 'till'`, [id, b.training]);
+      }
       return { ok: true };
     });
   });
@@ -843,6 +881,111 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
   });
 
   // ------------------------------------------------------------ journal
+
+  // ------------------------------------------------------------ options (modifiers) and quick notes
+
+  app.get('/v1/admin/modifiers', async (req) => asAdmin(req, async (c) => ({
+    groups: (await c.query(
+      `select g.id, g.name, g.min_choices, g.max_choices, g.active,
+              coalesce((select json_agg(json_build_object('id', o.id, 'name', o.name, 'price_pence', o.price_pence, 'active', o.active) order by o.sort, o.id)
+                          from modifier_option o where o.group_id = g.id), '[]') as options,
+              coalesce((select json_agg(json_build_object('plu', p.plu, 'name', p.name) order by p.name)
+                          from product_modifier_group pmg join product p on p.id = pmg.product_id where pmg.group_id = g.id), '[]') as products
+         from modifier_group g order by g.active desc, g.name`)).rows,
+    notes: (await c.query(`select id, applies_to, text, sort, active from preset_note order by applies_to, sort, id`)).rows,
+  })));
+
+  const GroupBody = z.object({
+    name: z.string().trim().min(1).max(60),
+    minChoices: z.number().int().min(0).max(10), maxChoices: z.number().int().min(1).max(10),
+    active: z.boolean().default(true),
+    options: z.array(z.object({ id: z.number().int().positive().optional(), name: z.string().trim().min(1).max(60), pricePence: z.number().int().min(0).max(100000), active: z.boolean().default(true) }).strict()).max(40),
+    plus: z.array(z.number().int().positive()).max(2000),
+  }).strict().refine((g) => g.maxChoices >= g.minChoices, 'the most choices cannot be fewer than the least');
+
+  async function saveGroup(c: pg.PoolClient, id: number, b: z.infer<typeof GroupBody>) {
+    for (const [i, o] of b.options.entries()) {
+      if (o.id) {
+        const r = await c.query(`update modifier_option set name = $3, price_pence = $4, active = $5, sort = $6 where id = $1 and group_id = $2`, [o.id, id, o.name, o.pricePence, o.active, i]);
+        if (!r.rowCount) throw new HttpError(404, 'not_found', 'That option is not in this group');
+      } else {
+        await c.query(`insert into modifier_option (group_id, name, price_pence, active, sort) values ($1, $2, $3, $4, $5)`, [id, o.name, o.pricePence, o.active, i]);
+      }
+    }
+    const products = (await c.query<{ id: string; plu: number }>(`select id, plu from product where plu = any($1::int[])`, [b.plus])).rows;
+    const missing = b.plus.filter((p) => !products.some((x) => x.plu === p));
+    if (missing.length) throw new HttpError(404, 'not_found', `No product with PLU ${missing.slice(0, 5).join(', ')}`);
+    await c.query(`delete from product_modifier_group where group_id = $1 and not (product_id = any($2::bigint[]))`, [id, products.map((p) => p.id)]);
+    for (const p of products) {
+      await c.query(`insert into product_modifier_group (product_id, group_id) values ($1, $2) on conflict do nothing`, [p.id, id]);
+    }
+  }
+
+  app.post('/v1/admin/modifiers', async (req) => {
+    const b = GroupBody.parse(req.body);
+    return asAdmin(req, async (c) => {
+      const id = (await c.query<{ id: number }>(`insert into modifier_group (name, min_choices, max_choices, active) values ($1, $2, $3, $4) returning id`,
+        [b.name, b.minChoices, b.maxChoices, b.active])).rows[0]!.id;
+      await saveGroup(c, id, b);
+      return { id };
+    });
+  });
+
+  app.post('/v1/admin/modifiers/:id', async (req) => {
+    const id = z.coerce.number().int().positive().parse((req.params as { id: string }).id);
+    const b = GroupBody.parse(req.body);
+    return asAdmin(req, async (c) => {
+      const r = await c.query(`update modifier_group set name = $2, min_choices = $3, max_choices = $4, active = $5 where id = $1`, [id, b.name, b.minChoices, b.maxChoices, b.active]);
+      if (!r.rowCount) throw new HttpError(404, 'not_found', 'No such group');
+      await saveGroup(c, id, b);
+      return { ok: true };
+    });
+  });
+
+  app.post('/v1/admin/notes', async (req) => {
+    const b = z.object({ notes: z.array(z.object({
+      id: z.number().int().positive().optional(), appliesTo: z.string().trim().min(1).max(60),
+      text: z.string().trim().min(1).max(40), active: z.boolean().default(true),
+    }).strict()).max(300) }).strict().parse(req.body);
+    return asAdmin(req, async (c) => {
+      for (const [i, n] of b.notes.entries()) {
+        if (n.id) await c.query(`update preset_note set applies_to = $2, text = $3, active = $4, sort = $5 where id = $1`, [n.id, n.appliesTo, n.text, n.active, i]);
+        else await c.query(`insert into preset_note (applies_to, text, active, sort) values ($1, $2, $3, $4)`, [n.appliesTo, n.text, n.active, i]);
+      }
+      return { ok: true };
+    });
+  });
+
+  // ------------------------------------------------------------ licensed hours and refusals
+
+  app.post('/v1/admin/sites/:code/licence', async (req) => {
+    const code = SiteCode.parse((req.params as { code: string }).code);
+    const Time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+    const b = z.object({ hours: z.array(z.object({ dow: z.number().int().min(0).max(6), opens: Time, closes: Time }).strict()).max(7) }).strict().parse(req.body);
+    if (new Set(b.hours.map((h) => h.dow)).size !== b.hours.length) throw new HttpError(400, 'bad_request', 'Each day once');
+    return asAdmin(req, async (c) => {
+      const site = (await c.query<{ id: number }>(`select id from site where code = $1`, [code])).rows[0];
+      if (!site) throw new HttpError(404, 'not_found', 'No such site');
+      await c.query(`delete from site_licence_hours where site_id = $1 and not (dow = any($2::smallint[]))`, [site.id, b.hours.map((h) => h.dow)]);
+      for (const h of b.hours) {
+        await c.query(`insert into site_licence_hours (site_id, dow, opens, closes) values ($1, $2, $3, $4)
+                       on conflict (site_id, dow) do update set opens = excluded.opens, closes = excluded.closes
+                       where (site_licence_hours.opens, site_licence_hours.closes) is distinct from (excluded.opens, excluded.closes)`,
+          [site.id, h.dow, h.opens, h.closes]);
+      }
+      return { ok: true };
+    });
+  });
+
+  app.get('/v1/admin/refusals', async (req) => {
+    const q = z.object({ site: SiteCode.optional() }).parse(req.query);
+    return asAdmin(req, async (c) => ({
+      refusals: (await c.query(
+        `select r.at, s.code as site, s.name as site_name, r.reason, r.note, st.display_name as staff
+           from refusal r join site s on s.id = r.site_id join staff st on st.id = r.staff_id
+          where ($1::text is null or s.code = $1) order by r.at desc limit 200`, [q.site ?? null])).rows,
+    }));
+  });
 
   app.get('/v1/admin/journal', async (req) => {
     const q = z.object({ before: z.coerce.number().int().positive().optional(), event: z.string().max(40).optional() }).parse(req.query);
