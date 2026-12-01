@@ -7,7 +7,8 @@ export interface CardAttempt { id: string; status: 'started' | 'signature' | 'un
 export interface CardResult { attempt: CardAttempt; order?: Order; notice?: string }
 export type Role = 'team' | 'supervisor' | 'manager' | 'admin';
 export type Course = 'none' | 'drinks' | 'small' | 'large' | 'dessert';
-export interface MenuItem { plu: number; name: string; price_pence: number; course: Course; category: string; measure: string | null; base_name: string; group_key: string; sold_by_weight?: boolean }
+export interface MenuItem { plu: number; name: string; price_pence: number; course: Course; category: string; measure: string | null; base_name: string; group_key: string; sold_by_weight?: boolean; allergens?: Allergens | null }
+export interface Allergens { contains: string[]; may_contain: string[]; missing: string[]; vegetarian: boolean | null; vegan: boolean | null }
 export interface LayoutButton { pos: number; plu: number; label: string | null; colour: string | null }
 export interface MenuLayout { id: number; name: string; cols: number; rows: number; pages: { id: number; name: string; colour: string | null; buttons: LayoutButton[] }[] }
 export interface PlanTable {

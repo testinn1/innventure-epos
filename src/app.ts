@@ -12,6 +12,7 @@ import type { Config } from './config.js';
 import { toHttp } from './lib/errors.js';
 import { dojoFromConfig, dojoTestMode } from './payments.js';
 import type { Dojo } from './payments/dojo.js';
+import { makeIndiCater, sendQueuedSales, syncAllergens, type IndiCater } from './integrations/indicater.js';
 import { authRoutes } from './routes/auth.js';
 import { adminRoutes } from './routes/admin.js';
 import { hubRoutes } from './routes/hub.js';
@@ -20,7 +21,7 @@ import { orderRoutes } from './routes/orders.js';
 
 declare module 'fastify' { interface FastifyInstance { cardSweep: (idle?: number) => Promise<number> } }
 
-export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo | null } = {}) {
+export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo | null; indicater?: IndiCater | null } = {}) {
   const app = Fastify({
     bodyLimit: 32 * 1024,
     trustProxy: cfg.NODE_ENV === 'production', // Railway's proxy sets X-Forwarded-For
@@ -91,6 +92,28 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo |
   await app.register(orderRoutes, { pool, auth, dojo, cardTestMode: dojoTestMode(cfg), cardCheckSeconds: cfg.CARD_CHECK_SECONDS, hooks });
   await app.register(kitchenRoutes, { pool, auth });
   await app.register(hubRoutes, { pool, auth });
-  await app.register(adminRoutes, { cfg, pool, dojo });
+  const indicater = deps.indicater !== undefined ? deps.indicater
+    : cfg.INDICATER_USERNAME && cfg.INDICATER_PASSWORD && cfg.INDICATER_COMPANY_ID
+      ? makeIndiCater({ baseUrl: cfg.INDICATER_URL, username: cfg.INDICATER_USERNAME, password: cfg.INDICATER_PASSWORD, companyId: cfg.INDICATER_COMPANY_ID })
+      : null;
+  await app.register(adminRoutes, { cfg, pool, dojo, indicater });
+
+  // Sales go to IndiCater every minute; allergens are refreshed every hour. One run at a time.
+  if (indicater && cfg.INDICATER_SYNC_SECONDS > 0) {
+    let busy = false;
+    let lastAllergens = 0;
+    const tick = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        await sendQueuedSales(pool, indicater, app.log);
+        if (Date.now() - lastAllergens > 3_600_000) { lastAllergens = Date.now(); await syncAllergens(pool, indicater); }
+      } catch (err) { app.log.warn({ err: err instanceof Error ? err.message : String(err) }, 'IndiCater sync'); }
+      finally { busy = false; }
+    };
+    const timer = setInterval(() => { void tick(); }, cfg.INDICATER_SYNC_SECONDS * 1000);
+    timer.unref();
+    app.addHook('onClose', async () => clearInterval(timer));
+  }
   return app;
 }

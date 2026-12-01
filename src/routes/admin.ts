@@ -1,3 +1,4 @@
+import { sendQueuedSales, syncAllergens, type IndiCater } from '../integrations/indicater.js';
 import type { Dojo } from '../payments/dojo.js';
 // Home Office back office. Every change goes through the database as the signed-in manager,
 // whose session the database itself checks; see migration 006.
@@ -30,8 +31,8 @@ function readCookie(req: FastifyRequest): string | null {
   return null;
 }
 
-export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; pool: pg.Pool; dojo: Dojo | null }) {
-  const { cfg, pool, dojo } = opts;
+export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; pool: pg.Pool; dojo: Dojo | null; indicater: IndiCater | null }) {
+  const { cfg, pool, dojo, indicater } = opts;
   const secure = cfg.NODE_ENV === 'production';
   const setCookie = (reply: FastifyReply, token: string, maxAge: number) =>
     reply.header('set-cookie', `${COOKIE}=${token}; Path=/v1/admin; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`);
@@ -406,6 +407,50 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
            from site_product sp join product p on p.id = sp.product_id join site s on s.id = sp.site_id
           where s.code = $1 and sp.available and p.active and p.sold_by_weight order by p.plu`, [code])).rows,
     }));
+  });
+
+  // ---------------------------------------------------------------- IndiCater
+
+  app.get('/v1/admin/indicater', async (req) => asAdmin(req, async (c) => {
+    let outlets: { id: number; name: string; reference: string | null }[] = [];
+    let error: string | null = null;
+    if (indicater) { try { outlets = await indicater.outlets(); } catch (e) { error = e instanceof Error ? e.message : String(e); } }
+    return {
+      connected: !!indicater, error, outlets,
+      sites: (await c.query(`select code, name, indicater_outlet_id from site order by name`)).rows,
+      counts: (await c.query(`select status, count(*)::int as n from indicater_outbox group by status`)).rows,
+      problems: (await c.query(
+        `select b.order_id, s.code as site, b.status, b.attempts, b.last_error, b.created_at
+           from indicater_outbox b join site s on s.id = b.site_id
+          where b.last_error is not null and b.status in ('pending', 'failed') order by b.created_at desc limit 20`)).rows,
+      allergens: (await c.query(`select value, updated_at from integration_state where name = 'indicater.allergens'`)).rows[0] ?? null,
+      allergenCount: (await c.query(`select count(*)::int as n from product_allergen`)).rows[0].n,
+    };
+  }));
+
+  app.post('/v1/admin/indicater/sites/:code', async (req) => {
+    const code = SiteCode.parse((req.params as { code: string }).code);
+    const b = z.object({ outletId: z.number().int().positive().nullable() }).strict().parse(req.body);
+    return asAdmin(req, async (c) => {
+      const r = await c.query(`update site set indicater_outlet_id = $2 where code = $1`, [code, b.outletId]);
+      if (!r.rowCount) throw new HttpError(404, 'not_found', 'Site not found');
+      // Bills waiting only for the link go straight away.
+      await c.query(`update indicater_outbox set next_at = now() where status = 'pending' and site_id = (select id from site where code = $1)`, [code]);
+      return { ok: true };
+    });
+  });
+
+  // Try failed bills again now, and send what is waiting.
+  app.post('/v1/admin/indicater/retry', async (req) => {
+    await asAdmin(req, (c) => c.query(`update indicater_outbox set status = 'pending', attempts = 0, next_at = now() where status in ('failed', 'pending')`));
+    if (!indicater) throw new HttpError(503, 'not_configured', 'IndiCater is not connected yet');
+    return { sent: await sendQueuedSales(pool, indicater, req.log, 200) };
+  });
+
+  app.post('/v1/admin/indicater/allergens', async (req) => {
+    await asAdmin(req, async () => null);
+    if (!indicater) throw new HttpError(503, 'not_configured', 'IndiCater is not connected yet');
+    return { dishes: await syncAllergens(pool, indicater, true) };
   });
 
   // ---------------------------------------------------------------- table plans

@@ -181,6 +181,8 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
       `select p.plu, coalesce(sp.name_override, p.name) as name,
               coalesce(sp.price_pence, p.master_price_pence) as price_pence, p.default_course as course,
               coalesce(p.category, 'Other') as category, p.measure, p.sold_by_weight,
+              (select jsonb_build_object('contains', pa.contains, 'may_contain', pa.may_contain, 'missing', pa.missing,
+                      'vegetarian', pa.vegetarian, 'vegan', pa.vegan) from product_allergen pa where pa.plu = p.plu) as allergens,
               -- Sizes of the same drink share one till button: the name without its measure.
               case when p.measure is not null and coalesce(sp.name_override, p.name) like '% ' || p.measure
                    then left(coalesce(sp.name_override, p.name), length(coalesce(sp.name_override, p.name)) - length(p.measure) - 1)

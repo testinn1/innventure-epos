@@ -23,6 +23,12 @@ const schema = z.object({
   DOJO_SOFTWARE_HOUSE_ID: z.string().trim().min(1).max(100).optional(),
   DOJO_RESELLER_ID: z.string().trim().min(1).max(100).optional(),
   DOJO_API_URL: z.url().default('https://api.dojo.tech'),
+  // IndiCater: sales sent and allergens read once all four are set.
+  INDICATER_URL: z.url().default('https://innventure.indicater.com/api'),
+  INDICATER_USERNAME: z.string().trim().min(1).max(200).optional(),
+  INDICATER_PASSWORD: z.string().min(1).max(200).optional(),
+  INDICATER_COMPANY_ID: z.coerce.number().int().positive().optional(),
+  INDICATER_SYNC_SECONDS: z.coerce.number().int().min(0).max(3600).default(60),
   CARD_CHECK_SECONDS: z.coerce.number().int().min(0).max(600).default(15),
   DOJO_API_VERSION: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default('2026-02-27'),
 });
@@ -38,6 +44,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   const c = parsed.data;
   if (c.NODE_ENV === 'production' && c.RATE_LIMIT_SCALE !== 1) throw new Error('Invalid configuration: RATE_LIMIT_SCALE must be 1 in production');
+  if (c.NODE_ENV === 'production' && !c.INDICATER_URL.startsWith('https://')) throw new Error('Invalid configuration: INDICATER_URL must use https');
   if (c.NODE_ENV === 'production' && !c.DOJO_API_URL.startsWith('https://')) throw new Error('Invalid configuration: DOJO_API_URL must use https');
   const keys = [c.SESSION_SIGNING_KEY, c.PIN_PEPPER, c.DEVICE_TOKEN_PEPPER];
   if (new Set(keys).size !== keys.length) throw new Error('Invalid configuration: each secret must be different');

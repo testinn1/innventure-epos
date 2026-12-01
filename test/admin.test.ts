@@ -280,3 +280,16 @@ describe('table plans and till layouts', () => {
     expect((await get('/v1/admin/scale-prices/CHEESE')).statusCode).not.toBe(200);
   });
 });
+
+describe('IndiCater in the back office', () => {
+  it('shows not connected without settings, and links a site to an outlet', async () => {
+    const r = (await get('/v1/admin/indicater', adminCookie)).json();
+    expect(r.connected).toBe(false);
+    expect(r.sites.length).toBe(9);
+    expect((await post('/v1/admin/indicater/sites/RUSTY', { outletId: 7 }, adminCookie)).statusCode).toBe(200);
+    expect((await owner.query(`select indicater_outlet_id from site where code = 'RUSTY'`)).rows[0].indicater_outlet_id).toBe(7);
+    expect((await post('/v1/admin/indicater/sites/RUSTY', { outletId: 7 })).statusCode).not.toBe(200);
+    expect((await post('/v1/admin/indicater/retry', {}, adminCookie)).statusCode).toBe(503);
+    await post('/v1/admin/indicater/sites/RUSTY', { outletId: null }, adminCookie);
+  });
+});

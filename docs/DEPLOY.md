@@ -66,6 +66,22 @@ While a sandbox key is in place the till shows **TEST MODE** on the payment scre
 back office under **Tills & screens**, choose each till's card machine. Only machines on
 Innventure's Dojo account can be chosen, and each change is recorded in the journal.
 
+## IndiCater
+
+Sales are sent and allergens read once these are set on `epos-api` (add them yourself in
+the Raw Editor; best is an IndiCater user made just for the tills):
+
+| Variable | Value |
+|---|---|
+| `INDICATER_USERNAME` | IndiCater user name |
+| `INDICATER_PASSWORD` | Its password (mark sealed) |
+| `INDICATER_COMPANY_ID` | Innventure's company id in IndiCater (sent as `X-Company-Id`) |
+| `INDICATER_URL` | Leave unset (defaults to `https://innventure.indicater.com/api`) |
+
+Then in the back office under **IndiCater**, choose each site's outlet. Bills closed before a
+site is linked wait and go as soon as it is. Allergens match dishes whose **Dish Reference**
+is the till PLU.
+
 ## Admin tasks in production
 
 Run them inside the service so the owner address never leaves Railway:

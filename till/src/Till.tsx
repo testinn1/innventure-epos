@@ -10,6 +10,7 @@ import { CardWait } from './CardWait';
 import { RecentBills } from './RecentBills';
 import { Cash } from './Cash';
 import { TablePlan } from './TablePlan';
+import { AllergenInfo, AllergenFinder } from './Allergens';
 import type { MenuLayout } from './api';
 import { Discount, RemoveDiscount } from './Discount';
 import type { CardAttempt, Order as OrderT } from './api';
@@ -26,6 +27,7 @@ type Modal =
   | { kind: 'recent' }
   | { kind: 'discount' }
   | { kind: 'cash' }
+  | { kind: 'allergens' }
   | { kind: 'weigh'; item: MenuItem }
   | { kind: 'rescan'; code: string; name: string }
   | { kind: 'plan' }
@@ -203,6 +205,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         <div className="spacer" />
         {canApprove(me.staff.role) && <button className="btn ghost" onClick={() => setModal({ kind: 'reports' })}>Reports</button>}
         <button className="btn ghost" onClick={() => setModal({ kind: 'recent' })}>Recent bills</button>
+        <button className="btn ghost" onClick={() => setModal({ kind: 'allergens' })}>Allergens</button>
         <button className="btn ghost" onClick={() => setModal({ kind: 'cash' })}>Cash</button>
         <button className="btn ghost" onClick={() => setModal({ kind: 'nosale' })}>No sale</button>
         <div className="who"><span className="avatar">{me.staff.name.slice(0, 1)}</span>{me.staff.name}<span className="role">{me.staff.role}</span></div>
@@ -334,7 +337,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         refreshOrders();
       })} />}
 
-      {modal?.kind === 'line' && order && <LineSheet line={modal.line} error={modalError} onCancel={() => setModal(null)}
+      {modal?.kind === 'line' && order && <LineSheet line={modal.line} allergens={menu.find((i) => i.plu === modal.line.plu)?.allergens} error={modalError} onCancel={() => setModal(null)}
         onVoid={() => setModal({ kind: 'void', line: modal.line })}
         onChange={(change) => runInModal(async () => {
           const o = await api.editLine(order.id, modal.line.id, change);
@@ -403,6 +406,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
           </div>
         </div></div>
       )}
+      {modal?.kind === 'allergens' && <AllergenFinder menu={menu} onClose={() => setModal(null)} />}
       {modal?.kind === 'cash' && <Cash me={me} onClose={() => setModal(null)} onToast={setToastOk} />}
       {modal?.kind === 'recent' && <RecentBills me={me} onClose={() => setModal(null)} onToast={setToast} />}
 
@@ -495,7 +499,8 @@ function AwayButton({ next, disabled, onAway, onPick }: { next: FoodCourse | nul
   );
 }
 
-function LineSheet({ line, error, onChange, onVoid, onCancel }: {
+function LineSheet({ line, allergens, error, onChange, onVoid, onCancel }: {
+  allergens?: import('./api').Allergens | null;
   line: Line; error: string | null; onChange: (c: { course?: Course; note?: string }) => void; onVoid: () => void; onCancel: () => void;
 }) {
   const [note, setNote] = useState(line.note ?? '');
@@ -509,6 +514,7 @@ function LineSheet({ line, error, onChange, onVoid, onCancel }: {
     <div className="overlay" onClick={onCancel}>
       <div className="dialog line-sheet" onClick={(e) => e.stopPropagation()}>
         <div className="pin-title">{line.qty} × {line.name}</div>
+        <AllergenInfo allergens={allergens} compact />
         <div className="muted small">{money(line.line_total_pence)} · {line.away_at ? 'Course called' : line.sent_at ? 'Sent, course held' : 'Not sent yet'}</div>
         {error && <div className="pin-error" role="alert">{error}</div>}
 
