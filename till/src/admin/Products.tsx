@@ -17,7 +17,21 @@ export function Products({ sites, onSignedOut }: PageProps) {
     <section>
       <div className="bo-head">
         <h1>Products &amp; prices</h1>
-        <button className="bo-btn primary" onClick={() => setOpen('new')}>Add product</button>
+        <span className="bo-row-actions">
+          {site && <button className="bo-btn" title="Items sold by weight at this site, with the till's price per kg, to check against or load into the scale software"
+            onClick={async () => {
+              const r = await adminCall<{ items: { plu: number; name: string; per_kg_pence: number }[] }>('GET', `/scale-prices/${site}`);
+              const q = (s: string) => `"${s.replace(/"/g, '""')}"`;
+              const csv = ['PLU,Name,Price per kg,Price per 100g',
+                ...r.items.map((i) => [i.plu, q(i.name), (i.per_kg_pence / 100).toFixed(2), (Math.round(i.per_kg_pence / 10) / 100).toFixed(2)].join(','))].join('\r\n');
+              const a = document.createElement('a');
+              a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+              a.download = `scale-prices-${site}-${new Date().toISOString().slice(0, 10)}.csv`;
+              a.click();
+              URL.revokeObjectURL(a.href);
+            }}>Scale price list</button>}
+          <button className="bo-btn primary" onClick={() => setOpen('new')}>Add product</button>
+        </span>
       </div>
       <div className="bo-filters">
         <input placeholder="Search name, PLU or category" value={q} onChange={(e) => { setQ(e.target.value); setOffset(0); }} />

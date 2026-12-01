@@ -270,4 +270,13 @@ describe('table plans and till layouts', () => {
     expect((await get('/v1/admin/layouts', adminCookie)).json().layouts.find((x: { id: number }) => x.id === l.id).sites).toEqual(['RUSTY']);
     await post('/v1/admin/sites/RUSTY/layout', { layoutId: null }, adminCookie);
   });
+  it('lists the prices per kg for the scale software', async () => {
+    const site = (await owner.query(`select id from site where code = 'CHEESE'`)).rows[0].id;
+    const id = (await owner.query(`insert into product (plu, name, vat_code_id, default_course, master_price_pence, station, sold_by_weight)
+      values (99920, 'Test Cheddar', 2, 'none', 3200, 'none', true) returning id`)).rows[0].id;
+    await owner.query(`insert into site_product (site_id, product_id, price_pence, available) values ($1, $2, 3450, true)`, [site, id]);
+    const r = (await get('/v1/admin/scale-prices/CHEESE', adminCookie)).json();
+    expect(r.items).toContainEqual({ plu: 99920, name: 'Test Cheddar', per_kg_pence: 3450 });
+    expect((await get('/v1/admin/scale-prices/CHEESE')).statusCode).not.toBe(200);
+  });
 });

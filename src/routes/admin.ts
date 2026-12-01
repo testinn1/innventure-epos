@@ -396,6 +396,18 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
     });
   });
 
+  // Price list for the shop's scale software: every item a site sells by weight, with the
+  // price per kg the till charges, so the scale and the till can be kept the same.
+  app.get('/v1/admin/scale-prices/:code', async (req) => {
+    const code = SiteCode.parse((req.params as { code: string }).code);
+    return asAdmin(req, async (c) => ({
+      items: (await c.query(
+        `select p.plu, coalesce(sp.name_override, p.name) as name, coalesce(sp.price_pence, p.master_price_pence) as per_kg_pence
+           from site_product sp join product p on p.id = sp.product_id join site s on s.id = sp.site_id
+          where s.code = $1 and sp.available and p.active and p.sold_by_weight order by p.plu`, [code])).rows,
+    }));
+  });
+
   // ---------------------------------------------------------------- table plans
 
   const TableIn = z.object({
