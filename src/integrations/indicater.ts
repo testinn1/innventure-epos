@@ -17,7 +17,7 @@ export interface IndiCaterSettings { baseUrl: string; username: string; password
 export interface Outlet { id: number; name: string; reference: string | null }
 export interface DishAllergens {
   dishId: number; name: string; plu: number;
-  contains: string[]; mayContain: string[]; missing: string[]; vegetarian: boolean | null; vegan: boolean | null;
+  contains: string[]; mayContain: string[]; missing: string[]; doesNotContain: string[]; vegetarian: boolean | null; vegan: boolean | null;
 }
 export type SaleKind = 'CashSale' | 'CashlessSale';
 export interface Breakdown {
@@ -114,7 +114,7 @@ export function makeIndiCater(s: IndiCaterSettings): IndiCater {
         const a = r.Allergens;
         return [{
           dishId: id, plu: Number(ref), name: String(r.Info?.Name ?? r.Name ?? '').slice(0, 120),
-          contains: strings(a.Contains), mayContain: strings(a.MayContain), missing: strings(a.MissingAllergens),
+          contains: strings(a.Contains), mayContain: strings(a.MayContain), missing: strings(a.MissingAllergens), doesNotContain: strings(a.DoesNotContain),
           vegetarian: typeof a.SuitableForVegetarians === 'boolean' ? a.SuitableForVegetarians : null,
           vegan: typeof a.SuitableForVegans === 'boolean' ? a.SuitableForVegans : null,
         }];
@@ -233,11 +233,12 @@ export async function syncAllergens(pool: pg.Pool, ic: IndiCater, full = false) 
   const dishes = await ic.dishes(from);
   for (const d of dishes) {
     await pool.query(
-      `insert into product_allergen (plu, dish_id, dish_name, contains, may_contain, missing, vegetarian, vegan, updated_at)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, now())
+      `insert into product_allergen (plu, dish_id, dish_name, contains, may_contain, missing, does_not_contain, vegetarian, vegan, updated_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
        on conflict (plu) do update set dish_id = excluded.dish_id, dish_name = excluded.dish_name, contains = excluded.contains,
-         may_contain = excluded.may_contain, missing = excluded.missing, vegetarian = excluded.vegetarian, vegan = excluded.vegan, updated_at = now()`,
-      [d.plu, d.dishId, d.name, d.contains, d.mayContain, d.missing, d.vegetarian, d.vegan]);
+         may_contain = excluded.may_contain, missing = excluded.missing, does_not_contain = excluded.does_not_contain,
+         vegetarian = excluded.vegetarian, vegan = excluded.vegan, updated_at = now()`,
+      [d.plu, d.dishId, d.name, d.contains, d.mayContain, d.missing, d.doesNotContain, d.vegetarian, d.vegan]);
   }
   await pool.query(
     `insert into integration_state (name, value, updated_at) values ('indicater.allergens', $1, now())

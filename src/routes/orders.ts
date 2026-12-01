@@ -77,9 +77,9 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
     const me = req.staff!;
     if (roleAtLeast(me.role, 'supervisor')) return null;
     if (!pin) throw new HttpError(403, 'approval_needed', 'A supervisor or manager needs to approve this');
-    const approver = await auth.staffByPin(c, pin, req.device!.siteId);
+    const approver = await auth.approverByPin(req, pin);
     if (!approver || approver.id === me.id || !roleAtLeast(approver.role, 'supervisor')) {
-      await c.query(`select journal_app_event('approval.refused', $1)`, [{ path: req.routeOptions.url }]);
+      await auth.refused(req);
       throw new HttpError(403, 'approval_refused', 'That PIN cannot approve this');
     }
     return approver.id;
@@ -90,9 +90,9 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
     const me = req.staff!;
     if (roleAtLeast(me.role, 'manager')) return me.id;
     if (!pin) throw new HttpError(403, 'approval_needed', 'A manager needs to approve this');
-    const approver = await auth.staffByPin(c, pin, req.device!.siteId);
+    const approver = await auth.approverByPin(req, pin);
     if (!approver || approver.id === me.id || !roleAtLeast(approver.role, 'manager')) {
-      await c.query(`select journal_app_event('approval.refused', $1)`, [{ path: req.routeOptions.url }]);
+      await auth.refused(req);
       throw new HttpError(403, 'approval_refused', 'That PIN cannot approve this');
     }
     return approver.id;
@@ -181,7 +181,7 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
       `select p.plu, coalesce(sp.name_override, p.name) as name,
               coalesce(sp.price_pence, p.master_price_pence) as price_pence, p.default_course as course,
               coalesce(p.category, 'Other') as category, p.measure, p.sold_by_weight,
-              (select jsonb_build_object('contains', pa.contains, 'may_contain', pa.may_contain, 'missing', pa.missing,
+              (select jsonb_build_object('contains', pa.contains, 'may_contain', pa.may_contain, 'missing', pa.missing, 'free_from', pa.does_not_contain,
                       'vegetarian', pa.vegetarian, 'vegan', pa.vegan) from product_allergen pa where pa.plu = p.plu) as allergens,
               -- Sizes of the same drink share one till button: the name without its measure.
               case when p.measure is not null and coalesce(sp.name_override, p.name) like '% ' || p.measure

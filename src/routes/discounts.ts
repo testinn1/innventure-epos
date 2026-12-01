@@ -36,9 +36,9 @@ export function discountRoutes(app: FastifyInstance, opts: {
     const me = req.staff!;
     if (roleAtLeast(me.role, rule.min_role)) return null;
     if (!pin) throw new HttpError(403, 'approval_needed', `${rule.name} needs ${WHO[rule.min_role]} to approve`);
-    const a = await auth.staffByPin(c, pin, req.device!.siteId);
+    const a = await auth.approverByPin(req, pin);
     if (!a || a.id === me.id || !roleAtLeast(a.role, rule.min_role)) {
-      await c.query(`select journal_app_event('approval.refused', $1)`, [{ path: req.routeOptions.url }]);
+      await auth.refused(req);
       throw new HttpError(403, 'approval_refused', 'That PIN cannot approve this');
     }
     return a.id;

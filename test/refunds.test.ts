@@ -23,7 +23,7 @@ describe('refunds', () => {
   it('needs a manager, and never more than was paid', async () => {
     const t = await till('RUSTY');
     const b = await closedBill(t, 'cash');
-    const ask = (body: object) => t.call('POST', `/v1/orders/${b.id}/refunds`, { paymentId: b.payment.id, reason: 'Flat drink', ...body });
+    const ask = (body: object) => t.call('POST', `/v1/orders/${b.id}/refunds`, { idempotencyKey: key(), paymentId: b.payment.id, reason: 'Flat drink', ...body });
     expect((await ask({ amountPence: 100 })).json().error).toBe('approval_needed');
     const sup = await till('RUSTY', 'supervisor');
     expect((await ask({ amountPence: 100, approverPin: sup.person.pin })).json().error).toBe('approval_refused');
@@ -42,7 +42,7 @@ describe('refunds', () => {
   it('refunds card payments back through Dojo', async () => {
     const mgr = await till('RUSTY', 'manager');
     const b = await closedBill(mgr, 'card');
-    const r = (await mgr.call('POST', `/v1/orders/${b.id}/refunds`, { paymentId: b.payment.id, amountPence: 200, reason: 'Wrong price' })).json();
+    const r = (await mgr.call('POST', `/v1/orders/${b.id}/refunds`, { idempotencyKey: key(), paymentId: b.payment.id, amountPence: 200, reason: 'Wrong price' })).json();
     expect(r.order.refunds[0]).toMatchObject({ tender: 'card', amount_pence: 200, status: 'done' });
     expect(fakeDojo.refunds.some((x) => x.intentId === b.payment.provider_ref && x.amount === 200)).toBe(true);
   });
@@ -52,12 +52,12 @@ describe('refunds', () => {
     const b = await closedBill(mgr, 'card');
     fakeDojo.refundFails = true;
     try {
-      const r = (await mgr.call('POST', `/v1/orders/${b.id}/refunds`, { paymentId: b.payment.id, amountPence: b.due, reason: 'Complaint' })).json();
+      const r = (await mgr.call('POST', `/v1/orders/${b.id}/refunds`, { idempotencyKey: key(), paymentId: b.payment.id, amountPence: b.due, reason: 'Complaint' })).json();
       expect(r.notice).toMatch(/Card refund failed/);
       expect(r.order.refunds[0].status).toBe('failed');
     } finally { fakeDojo.refundFails = false; }
     // The full amount can still be refunded once Dojo accepts it.
-    const again = await mgr.call('POST', `/v1/orders/${b.id}/refunds`, { paymentId: b.payment.id, amountPence: b.due, reason: 'Complaint' });
+    const again = await mgr.call('POST', `/v1/orders/${b.id}/refunds`, { idempotencyKey: key(), paymentId: b.payment.id, amountPence: b.due, reason: 'Complaint' });
     expect(again.json().order.refunds[1].status).toBe('done');
   });
 
@@ -66,18 +66,18 @@ describe('refunds', () => {
     const o = (await mgr.call('POST', '/v1/orders', { orderType: 'bar' })).json();
     await mgr.call('POST', `/v1/orders/${o.id}/lines`, { idempotencyKey: key(), plu: COKE, qty: 2 });
     const paid = (await mgr.call('POST', `/v1/orders/${o.id}/payments`, { idempotencyKey: key(), tender: 'cash', amountPence: 100, tenderedPence: 100 })).json();
-    const open = await mgr.call('POST', `/v1/orders/${o.id}/refunds`, { paymentId: paid.payments[0].id, amountPence: 100, reason: 'Testing' });
+    const open = await mgr.call('POST', `/v1/orders/${o.id}/refunds`, { idempotencyKey: key(), paymentId: paid.payments[0].id, amountPence: 100, reason: 'Testing' });
     expect(open.statusCode).toBe(409);
     const b = await closedBill(mgr, 'cash');
     const other = await till('XKEYS', 'manager');
-    expect((await other.call('POST', `/v1/orders/${b.id}/refunds`, { paymentId: b.payment.id, amountPence: 100, reason: 'Testing' })).statusCode).toBe(404);
+    expect((await other.call('POST', `/v1/orders/${b.id}/refunds`, { idempotencyKey: key(), paymentId: b.payment.id, amountPence: 100, reason: 'Testing' })).statusCode).toBe(404);
   });
 
   it('cannot be edited or deleted, and shows on the X read with the cash expected', async () => {
     const mgr = await till('RUSTY', 'manager');
     const before = (await mgr.call('GET', '/v1/reports/x')).json();
     const b = await closedBill(mgr, 'cash');
-    await mgr.call('POST', `/v1/orders/${b.id}/refunds`, { paymentId: b.payment.id, amountPence: 300, reason: 'Spilt' });
+    await mgr.call('POST', `/v1/orders/${b.id}/refunds`, { idempotencyKey: key(), paymentId: b.payment.id, amountPence: 300, reason: 'Spilt' });
     const x = (await mgr.call('GET', '/v1/reports/x')).json();
     expect(x.refunds_pence - before.refunds_pence).toBe(300);
     expect(x.cash_pence - before.cash_pence).toBe(b.due - 300);
@@ -86,6 +86,19 @@ describe('refunds', () => {
     const ctx = { siteId, staffId: mgr.person.id, deviceId: mgr.dev.id };
     await expect(withTx(pool, ctx, (c) => c.query(`update refund set status = 'failed' where order_id = $1`, [b.id]))).rejects.toThrow(/finished refund/);
     await expect(withTx(pool, ctx, (c) => c.query(`delete from refund where order_id = $1`, [b.id]))).rejects.toMatchObject({ code: '42501' });
+  });
+
+  it('refunds only once when the same request is sent twice', async () => {
+    const mgr = await till('RUSTY', 'manager');
+    const b = await closedBill(mgr, 'card');
+    const body = { idempotencyKey: key(), paymentId: b.payment.id, amountPence: 150, reason: 'Double tap' };
+    const before = fakeDojo.refunds.length;
+    const [x, y] = await Promise.all([mgr.call('POST', `/v1/orders/${b.id}/refunds`, body), mgr.call('POST', `/v1/orders/${b.id}/refunds`, body)]);
+    expect([x.statusCode, y.statusCode].sort()).toEqual([200, 200].sort());
+    const again = (await mgr.call('POST', `/v1/orders/${b.id}/refunds`, body)).json();
+    expect(again.order.refunds.filter((r: { status: string }) => r.status !== 'failed')).toHaveLength(1);
+    expect(fakeDojo.refunds.length - before).toBe(1);
+    expect((await mgr.call('POST', `/v1/orders/${b.id}/refunds`, { ...body, amountPence: 200 })).json().error).toBe('key_reused');
   });
 
   it('lists recent closed bills', async () => {

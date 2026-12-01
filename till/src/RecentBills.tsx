@@ -17,6 +17,8 @@ export function RecentBills({ me, onClose, onToast }: { me: Me; onClose: () => v
   const [list, setList] = useState<ClosedSummary[] | null>(null);
   const [order, setOrder] = useState<Order | null>(null);
   const [refunding, setRefunding] = useState<Payment | null>(null);
+  // One key per refund, kept through retries and PIN attempts, so it can only happen once.
+  const [refundKey, setRefundKey] = useState(() => crypto.randomUUID());
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -32,7 +34,8 @@ export function RecentBills({ me, onClose, onToast }: { me: Me; onClose: () => v
     return <RefundPayment me={me} order={order} payment={refunding} busy={busy} error={error}
       onCancel={() => { setRefunding(null); setError(null); }}
       onRefund={(amountPence, reason, approverPin) => run(async () => {
-        const r = await api.refund(order.id, { paymentId: refunding.id, amountPence, reason, approverPin });
+        const r = await api.refund(order.id, { idempotencyKey: refundKey, paymentId: refunding.id, amountPence, reason, approverPin });
+        setRefundKey(crypto.randomUUID());
         setOrder(r.order); setRefunding(null);
         if (r.notice) setError(r.notice);
         else onToast(`Refunded ${money(amountPence)}${refunding.tender === 'cash' ? ' in cash. Open the drawer with No sale if needed' : ' to the card'}. Recorded in the journal.`);
@@ -77,7 +80,7 @@ export function RecentBills({ me, onClose, onToast }: { me: Me; onClose: () => v
                   <span>{p.tender === 'card' ? 'Card' : 'Cash'} {money(p.amount_pence)}
                     {p.gratuity_pence ? <span className="muted small"> + tip {money(p.gratuity_pence)}</span> : null}
                     {p.refunded_pence ? <span className="refunded"> refunded {money(p.refunded_pence)}</span> : null}</span>
-                  <button className="btn" disabled={busy || left <= 0} onClick={() => { setError(null); setRefunding(p); }}>
+                  <button className="btn" disabled={busy || left <= 0} onClick={() => { setError(null); setRefundKey(crypto.randomUUID()); setRefunding(p); }}>
                     {left > 0 ? 'Refund' : 'Refunded'}
                   </button>
                 </div>

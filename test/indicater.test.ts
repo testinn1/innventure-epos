@@ -101,7 +101,8 @@ describe('IndiCater allergens', () => {
     const t = await till(SITE);
     const m = (await t.call('GET', '/v1/menu')).json();
     const fish = m.items.find((i: { plu: number }) => i.plu === FISH);
-    expect(fish.allergens).toEqual({ contains: ['Fish', 'Gluten'], may_contain: ['Mustard'], missing: [], vegetarian: false, vegan: false });
+    expect(fish.allergens).toEqual({ contains: ['Fish', 'Gluten'], may_contain: ['Mustard'], missing: [], free_from: [], vegetarian: false, vegan: false });
+    expect(m.items.find((i: { plu: number }) => i.plu === 395113).allergens.free_from).toEqual(['Fish']);
     expect(m.items.find((i: { plu: number }) => i.plu === COKE).allergens).toBeNull();
   });
 

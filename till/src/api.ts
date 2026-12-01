@@ -8,7 +8,7 @@ export interface CardResult { attempt: CardAttempt; order?: Order; notice?: stri
 export type Role = 'team' | 'supervisor' | 'manager' | 'admin';
 export type Course = 'none' | 'drinks' | 'small' | 'large' | 'dessert';
 export interface MenuItem { plu: number; name: string; price_pence: number; course: Course; category: string; measure: string | null; base_name: string; group_key: string; sold_by_weight?: boolean; allergens?: Allergens | null }
-export interface Allergens { contains: string[]; may_contain: string[]; missing: string[]; vegetarian: boolean | null; vegan: boolean | null }
+export interface Allergens { contains: string[]; may_contain: string[]; missing: string[]; free_from?: string[]; vegetarian: boolean | null; vegan: boolean | null }
 export interface LayoutButton { pos: number; plu: number; label: string | null; colour: string | null }
 export interface MenuLayout { id: number; name: string; cols: number; rows: number; pages: { id: number; name: string; colour: string | null; buttons: LayoutButton[] }[] }
 export interface PlanTable {
@@ -168,11 +168,11 @@ export const api = {
   removeDiscount: (orderId: string, discountId: string, approverPin?: string) =>
     call<Order>('POST', `/v1/orders/${orderId}/discounts/${discountId}/remove`, approverPin ? { approverPin } : {}),
   cash: () => call<CashPosition>('GET', '/v1/cash'),
-  cashMove: (p: { kind: 'float' | 'lift' | 'paid_out'; amountPence: number; reason?: string; approverPin?: string }) =>
-    call<CashPosition & { printed: boolean }>('POST', '/v1/cash', p),
+  cashMove: (p: { idempotencyKey: string; kind: 'float' | 'lift' | 'paid_out'; amountPence: number; reason?: string; approverPin?: string }) =>
+    retrying(() => call<CashPosition & { printed: boolean }>('POST', '/v1/cash', p)),
   closedOrders: () => call<{ orders: ClosedSummary[] }>('GET', '/v1/orders/closed'),
-  refund: (orderId: string, p: { paymentId: string; amountPence: number; reason: string; approverPin?: string }) =>
-    call<{ order: Order; refundId: string; notice?: string }>('POST', `/v1/orders/${orderId}/refunds`, p),
+  refund: (orderId: string, p: { idempotencyKey: string; paymentId: string; amountPence: number; reason: string; approverPin?: string }) =>
+    retrying(() => call<{ order: Order; refundId: string; notice?: string }>('POST', `/v1/orders/${orderId}/refunds`, p)),
   cardSignature: (attemptId: string, accepted: boolean) => call<CardResult>('POST', `/v1/card/${attemptId}/signature`, { accepted }),
   editLine: (orderId: string, lineId: string, change: { course?: Course; note?: string }) =>
     call<Order>('POST', `/v1/orders/${orderId}/lines/${lineId}`, change),

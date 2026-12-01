@@ -24,7 +24,9 @@ declare module 'fastify' { interface FastifyInstance { cardSweep: (idle?: number
 export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo | null; indicater?: IndiCater | null } = {}) {
   const app = Fastify({
     bodyLimit: 32 * 1024,
-    trustProxy: cfg.NODE_ENV === 'production', // Railway's proxy sets X-Forwarded-For
+    // Trust only Railway's own proxy (one hop). Trusting every hop would take the client's
+    // address from a header the client can write itself, and let anyone dodge rate limits.
+    trustProxy: cfg.NODE_ENV === 'production' ? (_addr: string, hop: number) => hop < 1 : false,
     logger: cfg.NODE_ENV === 'test' ? false : {
       level: 'info',
       // Never write secrets to the logs.

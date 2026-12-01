@@ -13,7 +13,7 @@ async function cashSale(t: Till, qty: number) {
   await t.call('POST', `/v1/orders/${o.id}/close`);
   return cur.due_pence as number;
 }
-const move = (t: Till, body: object) => t.call('POST', '/v1/cash', body);
+const move = (t: Till, body: object) => t.call('POST', '/v1/cash', { idempotencyKey: key(), ...body });
 
 afterAll(async () => { await fakeDojo.close(); await pool.end(); await owner.end(); });
 
@@ -98,6 +98,16 @@ describe('cash in and out of the drawer', () => {
     expect(ok.json().in_drawer_pence).toBeUndefined(); // team members don't see the drawer total
     const j = await owner.query(`select approver_staff_id, actor_staff_id, data from journal where event = 'cash.float' order by seq desc limit 1`);
     expect(j.rows[0]).toMatchObject({ approver_staff_id: String(sup.person.id), actor_staff_id: String(t.person.id) });
+  });
+
+  it('records a movement once even if the request is sent twice', async () => {
+    const mgr = await till(SITE, 'manager');
+    const before = (await mgr.call('GET', '/v1/cash')).json();
+    const body = { idempotencyKey: key(), kind: 'float', amountPence: 2500 };
+    await mgr.call('POST', '/v1/cash', body);
+    const r = (await mgr.call('POST', '/v1/cash', body)).json();
+    expect(r.repeat).toBe(true);
+    expect(r.in_drawer_pence - before.in_drawer_pence).toBe(2500);
   });
 
   it('cannot be changed or deleted', async () => {

@@ -7,6 +7,7 @@ import { HttpError } from '../lib/errors.js';
 import { cashSlip } from '../print/tickets.js';
 
 const Move = z.object({
+  idempotencyKey: z.uuid(),
   kind: z.enum(['float', 'lift', 'paid_out']),
   amountPence: z.number().int().min(1).max(1_000_000),
   reason: z.string().trim().min(2).max(120).optional(),
@@ -45,17 +46,20 @@ export function cashRoutes(app: FastifyInstance, opts: { pool: pg.Pool; auth: Au
       let approver: number | null = null;
       if (!roleAtLeast(me.role, 'supervisor')) {
         if (!b.approverPin) throw new HttpError(403, 'approval_needed', 'A supervisor or manager needs to approve this');
-        const a = await auth.staffByPin(c, b.approverPin, req.device!.siteId);
+        const a = await auth.approverByPin(req, b.approverPin);
         if (!a || a.id === me.id || !roleAtLeast(a.role, 'supervisor')) {
-          await c.query(`select journal_app_event('approval.refused', $1)`, [{ path: req.routeOptions.url }]);
+          await auth.refused(req);
           throw new HttpError(403, 'approval_refused', 'That PIN cannot approve this');
         }
         approver = a.id;
       }
+      // A retried request with the same key is the same movement: never record it twice.
+      const prior = (await c.query(`select 1 from cash_movement where site_id = app_site() and idempotency_key = $1`, [b.idempotencyKey])).rowCount;
+      if (prior) return { ...(roleAtLeast(me.role, 'supervisor') ? await period(c) : {}), printed: false, repeat: true };
       const m = (await c.query<{ id: string; at: Date }>(
-        `insert into cash_movement (kind, amount_pence, reason, approved_by, site_id, staff_id, device_id)
-         values ($1, $2, $3, $4, app_site(), app_staff(), app_device()) returning id, at`,
-        [b.kind, b.amountPence, b.reason ?? null, approver])).rows[0]!;
+        `insert into cash_movement (kind, amount_pence, reason, approved_by, site_id, staff_id, device_id, idempotency_key)
+         values ($1, $2, $3, $4, app_site(), app_staff(), app_device(), $5) returning id, at`,
+        [b.kind, b.amountPence, b.reason ?? null, approver, b.idempotencyKey])).rows[0]!;
 
       // A slip for the cash bag or the receipts pot, if there is a receipt printer.
       let printed = false;

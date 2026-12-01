@@ -21,9 +21,10 @@ export function AllergenInfo({ allergens, compact = false }: { allergens?: Aller
 export function AllergenFinder({ menu, onClose }: { menu: MenuItem[]; onClose: () => void }) {
   const [q, setQ] = useState('');
   const [free, setFree] = useState<string | null>(null);
-  const names = [...new Set(menu.flatMap((i) => [...(i.allergens?.contains ?? []), ...(i.allergens?.may_contain ?? [])]))].sort();
+  const names = [...new Set(menu.flatMap((i) => [...(i.allergens?.contains ?? []), ...(i.allergens?.may_contain ?? []), ...(i.allergens?.free_from ?? [])]))].sort();
+  // "Free from" only shows items IndiCater positively records as not containing it.
   const shown = menu.filter((i) => (!q || i.name.toLowerCase().includes(q.toLowerCase())) && (!free || (i.allergens &&
-    !i.allergens.contains.includes(free) && !i.allergens.may_contain.includes(free) && !i.allergens.missing.includes(free))));
+    (i.allergens.free_from ?? []).includes(free) && !i.allergens.contains.includes(free) && !i.allergens.may_contain.includes(free))));
   return (
     <div className="overlay">
       <div className="dialog allergens-dialog">
@@ -39,7 +40,7 @@ export function AllergenFinder({ menu, onClose }: { menu: MenuItem[]; onClose: (
           ))}
           {shown.length === 0 && <div className="muted">Nothing matches.</div>}
         </div>
-        {free && <div className="muted small">Only items with allergen information that does not list {free.toLowerCase()} are shown. Always check with the kitchen for a serious allergy.</div>}
+        {free && <div className="muted small">Only items IndiCater records as not containing {free.toLowerCase()} are shown. Always check with the kitchen for a serious allergy.</div>}
         <button className="btn wide" onClick={onClose}>Close</button>
       </div>
     </div>

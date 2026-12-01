@@ -67,9 +67,10 @@ export async function authRoutes(app: FastifyInstance, opts: { cfg: Config; pool
         return { kind: lock ? ('locked' as const) : ('wrong' as const) };
       }
 
-      await c.query(`update device set failed_pins = 0 where id = $1`, [device.id]);
       await c.query(`select set_config('app.staff_id', $1, true)`, [String(staff.id)]);
       const sessionId = randomUUID();
+      // This session replaces whoever was signed in on this till.
+      await c.query(`update device set failed_pins = 0, staff_session = $2 where id = $1`, [device.id, sessionId]);
       await c.query(`select journal_app_event('auth.login', $1)`, [{ device: device.id, session: sessionId }]);
       return { kind: 'ok' as const, staff, sessionId };
     });
@@ -84,7 +85,8 @@ export async function authRoutes(app: FastifyInstance, opts: { cfg: Config; pool
 
   app.post('/v1/auth/logout', { preHandler: auth.staffHook }, async (req) => {
     await withTx(pool, { siteId: req.device!.siteId, deviceId: req.device!.id, staffId: req.staff!.id }, (c) =>
-      c.query(`select journal_app_event('auth.logout', $1)`, [{ session: req.staff!.sessionId }]));
+      c.query(`with x as (update device set staff_session = null where id = $2 and staff_session = $3)
+               select journal_app_event('auth.logout', $1)`, [{ session: req.staff!.sessionId }, req.device!.id, req.staff!.sessionId]));
     return { ok: true };
   });
 }

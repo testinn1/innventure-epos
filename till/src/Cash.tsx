@@ -21,6 +21,8 @@ export function Cash({ me, onClose, onToast }: { me: Me; onClose: () => void; on
   const [askPin, setAskPin] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // One key per movement, kept through retries, so a double tap never records it twice.
+  const [moveKey, setMoveKey] = useState(() => crypto.randomUUID());
 
   useEffect(() => { if (senior) api.cash().then(setPos, (e: Error) => setError(e.message)); }, [senior]);
 
@@ -31,9 +33,9 @@ export function Cash({ me, onClose, onToast }: { me: Me; onClose: () => void; on
     if (busy) return;
     setBusy(true); setError(null);
     try {
-      const r = await api.cashMove({ kind, amountPence: amount, reason: reason.trim() || undefined, approverPin: pin });
+      const r = await api.cashMove({ idempotencyKey: moveKey, kind, amountPence: amount, reason: reason.trim() || undefined, approverPin: pin });
       if (senior) setPos(r);
-      setEntry(''); setReason(''); setAskPin(false);
+      setEntry(''); setReason(''); setAskPin(false); setMoveKey(crypto.randomUUID());
       onToast(`${LABEL[kind]} ${money(amount)} recorded${r.printed ? '; slip printing' : ''}.`);
       if (!senior) onClose();
     } catch (e) {
@@ -64,7 +66,7 @@ export function Cash({ me, onClose, onToast }: { me: Me; onClose: () => void; on
 
         <div className="seg">
           {(['float', 'lift', 'paid_out'] as Kind[]).map((k) => (
-            <button key={k} className={`seg-btn ${k === kind ? 'on' : ''}`} onClick={() => { setKind(k); setError(null); }}>{LABEL[k]}</button>
+            <button key={k} className={`seg-btn ${k === kind ? 'on' : ''}`} onClick={() => { setKind(k); setError(null); setMoveKey(crypto.randomUUID()); }}>{LABEL[k]}</button>
           ))}
         </div>
         <div className="pin-hint">{HINT[kind]}{kind === 'float' && (pos?.standard_float_pence ?? 0) > 0 ? ` The standard ${money(pos!.standard_float_pence!)} float carries over at each Z read, so only top-ups go here.` : ''}</div>
@@ -74,7 +76,7 @@ export function Cash({ me, onClose, onToast }: { me: Me; onClose: () => void; on
             <div className="tendered">{money(amount)}</div>
             <div className="keys small-keys">
               {['1', '2', '3', '4', '5', '6', '7', '8', '9', '00', '0', '⌫'].map((k) => (
-                <button key={k} className="key" onClick={() => setEntry((e) => (k === '⌫' ? e.slice(0, -1) : (e + k).replace(/^0+/, '').slice(0, 7)))}>{k}</button>
+                <button key={k} className="key" onClick={() => { setMoveKey(crypto.randomUUID()); setEntry((e) => (k === '⌫' ? e.slice(0, -1) : (e + k).replace(/^0+/, '').slice(0, 7))); }}>{k}</button>
               ))}
             </div>
           </div>

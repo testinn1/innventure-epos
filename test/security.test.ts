@@ -297,4 +297,36 @@ describe('the journal cannot be rewritten', () => {
     expect(v.intact).toBe(false);
     expect(v.brokenAt).not.toBeNull();
   });
+
+  it('locks the till after wrong approval PINs, so a manager PIN cannot be guessed that way', async () => {
+    const t = await till('JOLLY');
+    const o = (await t.call('POST', '/v1/orders', { orderType: 'bar' })).json();
+    const cur = (await t.call('POST', `/v1/orders/${o.id}/lines`, { idempotencyKey: key(), plu: COKE, qty: 1 })).json();
+    const voidWith = (pin: string) => t.call('POST', `/v1/orders/${o.id}/lines/${cur.lines[0].id}/void`, { reason: 'guess', approverPin: pin });
+    const codes: number[] = [];
+    for (const pin of ['000001', '000002', '000003', '000004', '000005', '000006']) codes.push((await voidWith(pin)).statusCode);
+    expect(codes.slice(0, 5)).toEqual([403, 403, 403, 403, 403]);
+    expect(codes[5]).toBe(423);
+    const sup = await till('JOLLY', 'supervisor');
+    expect((await voidWith(sup.person.pin)).statusCode).toBe(423); // even the right PIN waits out the lock
+    const j = await owner.query(`select event from journal where data->>'device' = $1 order by seq`, [t.dev.id]);
+    expect(j.rows.map((r) => r.event)).toContain('auth.device_locked');
+    // Refusals are journaled even though the request itself failed.
+    const refusals = await owner.query(`select count(*)::int as n from journal where event = 'approval.refused' and device_id = $1`, [t.dev.id]);
+    expect(refusals.rows[0].n).toBe(5);
+  });
+
+  it('ends a session on sign-out, and when someone else signs in on that till', async () => {
+    const t = await till('JOLLY');
+    const as = (session: string) => getApp().then((a) => a.inject({ method: 'GET', url: '/v1/me',
+      headers: { 'x-device-token': t.dev.token, authorization: `Bearer ${session}` } }));
+    expect((await as(t.session)).statusCode).toBe(200);
+    const other = await staff('JOLLY', 'team');
+    const second = await signIn(t.dev, other.pin);
+    expect((await as(t.session)).statusCode).toBe(401);
+    expect((await as(second)).statusCode).toBe(200);
+    const a = await getApp();
+    await a.inject({ method: 'POST', url: '/v1/auth/logout', headers: { 'x-device-token': t.dev.token, authorization: `Bearer ${second}` } });
+    expect((await as(second)).statusCode).toBe(401);
+  });
 });
