@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, forgetDevice, savedDevice, setSession, type Me } from './api';
 import { PinPad } from './PinPad';
+import { Clock } from './Clock';
 import { Kitchen } from './Kitchen';
 import { Till } from './Till';
 
@@ -32,6 +33,7 @@ export function App() {
     return () => { window.clearTimeout(timer.current); events.forEach((e) => window.removeEventListener(e, reset)); };
   }, [me, signOut]);
 
+  const [clocking, setClocking] = useState(false);
   const signIn = async (pin: string) => {
     setBusy(true);
     setError(null);
@@ -55,6 +57,8 @@ export function App() {
       <div className="screen centre">
         <div className="brand">Innventure</div>
         <PinPad title="Enter your PIN" hint={savedDevice()?.name} error={error} busy={busy} onSubmit={signIn} />
+        <button className="btn ghost clock-btn" onClick={() => setClocking(true)}>Clock in / out</button>
+        {clocking && <Clock onClose={() => setClocking(false)} />}
       </div>
     );
   }

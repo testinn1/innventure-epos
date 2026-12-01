@@ -82,6 +82,21 @@ Then in the back office under **IndiCater**, choose each site's outlet. Bills cl
 site is linked wait and go as soon as it is. Allergens match dishes whose **Dish Reference**
 is the till PLU.
 
+## Workforce clocking
+
+Clock-ins on the tills are sent to Workforce once this is set on `epos-api` (add it yourself
+in the Raw Editor):
+
+| Variable | Value |
+|---|---|
+| `WORKFORCE_TOKEN` | A Workforce API token with the `user`, `device` and `department` scopes (mark sealed) |
+| `WORKFORCE_URL` | Leave unset (defaults to `https://my.workforce.com`) |
+
+Then in the back office under **Workforce clocking**, press **Link by name** (links till staff
+to Workforce people with exactly the same name), pick anyone left from the list, and choose
+each site's team. Clock-ins made before someone is linked wait and go as soon as they are.
+The time sent is the server's time, never the till's.
+
 ## Admin tasks in production
 
 Run them inside the service so the owner address never leaves Railway:

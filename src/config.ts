@@ -29,6 +29,9 @@ const schema = z.object({
   INDICATER_PASSWORD: z.string().min(1).max(200).optional(),
   INDICATER_COMPANY_ID: z.coerce.number().int().positive().optional(),
   INDICATER_SYNC_SECONDS: z.coerce.number().int().min(0).max(3600).default(60),
+  // Workforce.com: clock events are sent once a token is set.
+  WORKFORCE_URL: z.url().default('https://my.workforce.com'),
+  WORKFORCE_TOKEN: z.string().trim().min(20).max(200).optional(),
   CARD_CHECK_SECONDS: z.coerce.number().int().min(0).max(600).default(15),
   DOJO_API_VERSION: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default('2026-02-27'),
 });
@@ -44,6 +47,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   const c = parsed.data;
   if (c.NODE_ENV === 'production' && c.RATE_LIMIT_SCALE !== 1) throw new Error('Invalid configuration: RATE_LIMIT_SCALE must be 1 in production');
+  if (c.NODE_ENV === 'production' && !c.WORKFORCE_URL.startsWith('https://')) throw new Error('Invalid configuration: WORKFORCE_URL must use https');
   if (c.NODE_ENV === 'production' && !c.INDICATER_URL.startsWith('https://')) throw new Error('Invalid configuration: INDICATER_URL must use https');
   if (c.NODE_ENV === 'production' && !c.DOJO_API_URL.startsWith('https://')) throw new Error('Invalid configuration: DOJO_API_URL must use https');
   const keys = [c.SESSION_SIGNING_KEY, c.PIN_PEPPER, c.DEVICE_TOKEN_PEPPER];

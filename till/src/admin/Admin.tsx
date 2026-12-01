@@ -6,10 +6,11 @@ import { Discounts } from './Discounts';
 import { FloorPlan } from './FloorPlan';
 import { Layouts } from './Layouts';
 import { Integrations } from './Integrations';
+import { WorkforcePage } from './Workforce';
 import { ImportPage, Products } from './Products';
 import './admin.css';
 
-type Page = 'products' | 'indicater' | 'layouts' | 'tables' | 'discounts' | 'import' | 'staff' | 'devices' | 'printers' | 'sites' | 'reports' | 'managers' | 'activity';
+type Page = 'products' | 'indicater' | 'workforce' | 'layouts' | 'tables' | 'discounts' | 'import' | 'staff' | 'devices' | 'printers' | 'sites' | 'reports' | 'managers' | 'activity';
 const PAGES: { id: Page; label: string; adminOnly?: boolean }[] = [
   { id: 'products', label: 'Products & prices' },
   { id: 'layouts', label: 'Till layouts' },
@@ -17,6 +18,7 @@ const PAGES: { id: Page; label: string; adminOnly?: boolean }[] = [
   { id: 'discounts', label: 'Discounts' },
   { id: 'import', label: 'Import from Tevalis' },
   { id: 'indicater', label: 'IndiCater' },
+  { id: 'workforce', label: 'Workforce clocking' },
   { id: 'staff', label: 'Staff' },
   { id: 'devices', label: 'Tills & screens' },
   { id: 'printers', label: 'Printers' },
@@ -78,6 +80,7 @@ export function Admin() {
           {page === 'discounts' && <Discounts {...props} />}
           {page === 'layouts' && <Layouts {...props} />}
           {page === 'indicater' && <Integrations {...props} />}
+          {page === 'workforce' && <WorkforcePage {...props} />}
           {page === 'tables' && <FloorPlan {...props} />}
           {page === 'reports' && <Reports {...props} />}
           {page === 'sites' && <Sites {...props} onSaved={refresh} />}

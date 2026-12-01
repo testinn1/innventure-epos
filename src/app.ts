@@ -14,6 +14,8 @@ import { dojoFromConfig, dojoTestMode } from './payments.js';
 import type { Dojo } from './payments/dojo.js';
 import { makeIndiCater, sendQueuedSales, syncAllergens, type IndiCater } from './integrations/indicater.js';
 import { authRoutes } from './routes/auth.js';
+import { clockRoutes } from './routes/clock.js';
+import { makeWorkforce, sendClockEvents, type Workforce } from './integrations/workforce.js';
 import { adminRoutes } from './routes/admin.js';
 import { hubRoutes } from './routes/hub.js';
 import { kitchenRoutes } from './routes/kitchen.js';
@@ -21,7 +23,7 @@ import { orderRoutes } from './routes/orders.js';
 
 declare module 'fastify' { interface FastifyInstance { cardSweep: (idle?: number) => Promise<number> } }
 
-export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo | null; indicater?: IndiCater | null } = {}) {
+export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo | null; indicater?: IndiCater | null; workforce?: Workforce | null } = {}) {
   const app = Fastify({
     bodyLimit: 32 * 1024,
     // Trust only Railway's own proxy (one hop). Trusting every hop would take the client's
@@ -88,6 +90,7 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo |
     }
   });
   await app.register(authRoutes, { cfg, pool, auth });
+  await app.register(clockRoutes, { cfg, pool, auth });
   // Lets the server (and tests) run the card check on demand.
   const hooks: { cardSweep?: (idle?: number) => Promise<number> } = {};
   app.decorate('cardSweep', (idle?: number) => hooks.cardSweep?.(idle) ?? Promise.resolve(0));
@@ -98,7 +101,19 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo |
     : cfg.INDICATER_USERNAME && cfg.INDICATER_PASSWORD && cfg.INDICATER_COMPANY_ID
       ? makeIndiCater({ baseUrl: cfg.INDICATER_URL, username: cfg.INDICATER_USERNAME, password: cfg.INDICATER_PASSWORD, companyId: cfg.INDICATER_COMPANY_ID })
       : null;
-  await app.register(adminRoutes, { cfg, pool, dojo, indicater });
+  const workforce = deps.workforce !== undefined ? deps.workforce
+    : cfg.WORKFORCE_TOKEN ? makeWorkforce({ baseUrl: cfg.WORKFORCE_URL, token: cfg.WORKFORCE_TOKEN }) : null;
+  await app.register(adminRoutes, { cfg, pool, dojo, indicater, workforce });
+  if (workforce && cfg.INDICATER_SYNC_SECONDS > 0) {
+    let busy = false;
+    const timer = setInterval(() => {
+      if (busy) return;
+      busy = true;
+      sendClockEvents(pool, workforce, app.log).catch((e) => app.log.warn(e, 'Workforce sync')).finally(() => { busy = false; });
+    }, 30_000);
+    timer.unref();
+    app.addHook('onClose', async () => clearInterval(timer));
+  }
 
   // Sales go to IndiCater every minute; allergens are refreshed every hour. One run at a time.
   if (indicater && cfg.INDICATER_SYNC_SECONDS > 0) {

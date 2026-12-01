@@ -47,6 +47,9 @@ Deploying on Railway: [docs/DEPLOY.md](docs/DEPLOY.md)
   the printer's black-and-white dots (trimmed, sized, optional shading) with a preview of how
   it prints, so the server never opens image files. Printed on thermal receipt printers
 - 66 tests that try to cheat the system, run against a real Postgres
+- Workforce clock-in on the till: staff clock in, start and end breaks, and clock out with
+  their PIN (no sign-in needed); the server sets the time, and each clock-in is sent to
+  Workforce in order and retried until it lands. "On shift now" list per site
 - The till app (`till/`): set-up code, PIN pad, open bills, product tabs by course, basket
   grouped by course, void with supervisor PIN, no-sale, cash with change, part payments,
   automatic sign-out after 90 seconds idle. Served by the API from the same address under a

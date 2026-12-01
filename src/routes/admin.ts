@@ -1,3 +1,4 @@
+import { sendClockEvents, type Workforce } from '../integrations/workforce.js';
 import { sendQueuedSales, syncAllergens, type IndiCater } from '../integrations/indicater.js';
 import type { Dojo } from '../payments/dojo.js';
 // Home Office back office. Every change goes through the database as the signed-in manager,
@@ -31,8 +32,8 @@ function readCookie(req: FastifyRequest): string | null {
   return null;
 }
 
-export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; pool: pg.Pool; dojo: Dojo | null; indicater: IndiCater | null }) {
-  const { cfg, pool, dojo, indicater } = opts;
+export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; pool: pg.Pool; dojo: Dojo | null; indicater: IndiCater | null; workforce: Workforce | null }) {
+  const { cfg, pool, dojo, indicater, workforce } = opts;
   const secure = cfg.NODE_ENV === 'production';
   const setCookie = (reply: FastifyReply, token: string, maxAge: number) =>
     reply.header('set-cookie', `${COOKIE}=${token}; Path=/v1/admin; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`);
@@ -407,6 +408,81 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
            from site_product sp join product p on p.id = sp.product_id join site s on s.id = sp.site_id
           where s.code = $1 and sp.available and p.active and p.sold_by_weight order by p.plu`, [code])).rows,
     }));
+  });
+
+  // ---------------------------------------------------------------- Workforce
+
+  app.get('/v1/admin/workforce', async (req) => asAdmin(req, async (c) => {
+    let users: { id: number; name: string; employeeId: string | null; active: boolean }[] = [];
+    let teams: { id: number; name: string; locationId: number | null }[] = [];
+    let error: string | null = null;
+    if (workforce) { try { [users, teams] = await Promise.all([workforce.users(), workforce.teams()]); } catch (e) { error = e instanceof Error ? e.message : String(e); } }
+    return {
+      connected: !!workforce, error, users: users.filter((u) => u.active), teams,
+      staff: (await c.query(
+        `select st.id, st.display_name, st.workforce_user_id,
+                coalesce(string_agg(s.code, ', ' order by s.code), '') as sites
+           from staff st left join staff_site ss on ss.staff_id = st.id left join site s on s.id = ss.site_id
+          where st.active group by st.id order by st.display_name`)).rows,
+      sites: (await c.query(`select code, name, workforce_team_id from site order by name`)).rows,
+      counts: (await c.query(`select status, count(*)::int as n from clock_event group by status`)).rows,
+      problems: (await c.query(
+        `select e.id, st.display_name as staff, s.code as site, e.kind, e.at, e.status, e.attempts, e.last_error
+           from clock_event e join staff st on st.id = e.staff_id join site s on s.id = e.site_id
+          where e.last_error is not null and e.status in ('pending', 'failed') order by e.at desc limit 30`)).rows,
+    };
+  }));
+
+  app.post('/v1/admin/workforce/staff/:id', async (req) => {
+    const id = z.coerce.number().int().positive().parse((req.params as { id: string }).id);
+    const b = z.object({ userId: z.number().int().positive().nullable() }).strict().parse(req.body);
+    return asAdmin(req, async (c) => {
+      const taken = b.userId ? (await c.query(`select display_name from staff where workforce_user_id = $1 and id <> $2`, [b.userId, id])).rows[0] : null;
+      if (taken) throw new HttpError(409, 'not_allowed', `That Workforce user is already linked to ${taken.display_name}`);
+      const r = await c.query(`update staff set workforce_user_id = $2 where id = $1`, [id, b.userId]);
+      if (!r.rowCount) throw new HttpError(404, 'not_found', 'Staff member not found');
+      return { ok: true };
+    });
+  });
+
+  // Links unlinked staff to the Workforce user with exactly the same name (only when it is unique).
+  app.post('/v1/admin/workforce/match', async (req) => {
+    if (!workforce) throw new HttpError(503, 'not_configured', 'Workforce is not connected yet');
+    const users = (await workforce.users()).filter((u) => u.active);
+    return asAdmin(req, async (c) => {
+      const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
+      const byName = new Map<string, number[]>();
+      for (const u of users) byName.set(norm(u.name), [...(byName.get(norm(u.name)) ?? []), u.id]);
+      const linked = new Set((await c.query<{ workforce_user_id: number }>(`select workforce_user_id from staff where workforce_user_id is not null`)).rows.map((r) => r.workforce_user_id));
+      const staff = (await c.query<{ id: number; display_name: string }>(`select id, display_name from staff where active and workforce_user_id is null`)).rows;
+      const staffNames = new Map<string, number>();
+      for (const s of staff) staffNames.set(norm(s.display_name), (staffNames.get(norm(s.display_name)) ?? 0) + 1);
+      let matched = 0;
+      for (const s of staff) {
+        const ids = byName.get(norm(s.display_name)) ?? [];
+        if (ids.length !== 1 || staffNames.get(norm(s.display_name)) !== 1 || linked.has(ids[0]!)) continue;
+        await c.query(`update staff set workforce_user_id = $2 where id = $1`, [s.id, ids[0]]);
+        linked.add(ids[0]!);
+        matched++;
+      }
+      return { matched, left: staff.length - matched };
+    });
+  });
+
+  app.post('/v1/admin/workforce/sites/:code', async (req) => {
+    const code = SiteCode.parse((req.params as { code: string }).code);
+    const b = z.object({ teamId: z.number().int().positive().nullable() }).strict().parse(req.body);
+    return asAdmin(req, async (c) => {
+      const r = await c.query(`update site set workforce_team_id = $2 where code = $1`, [code, b.teamId]);
+      if (!r.rowCount) throw new HttpError(404, 'not_found', 'Site not found');
+      return { ok: true };
+    });
+  });
+
+  app.post('/v1/admin/workforce/retry', async (req) => {
+    await asAdmin(req, (c) => c.query(`update clock_event set status = 'pending', attempts = 0, next_at = now() where status in ('pending', 'failed')`));
+    if (!workforce) throw new HttpError(503, 'not_configured', 'Workforce is not connected yet');
+    return { sent: await sendClockEvents(pool, workforce, req.log, 500) };
   });
 
   // ---------------------------------------------------------------- IndiCater

@@ -9,6 +9,7 @@ import { Reports } from './Reports';
 import { CardWait } from './CardWait';
 import { RecentBills } from './RecentBills';
 import { Cash } from './Cash';
+import { Clock } from './Clock';
 import { TablePlan } from './TablePlan';
 import { AllergenInfo, AllergenFinder } from './Allergens';
 import type { MenuLayout } from './api';
@@ -27,6 +28,7 @@ type Modal =
   | { kind: 'recent' }
   | { kind: 'discount' }
   | { kind: 'cash' }
+  | { kind: 'clock' }
   | { kind: 'allergens' }
   | { kind: 'weigh'; item: MenuItem }
   | { kind: 'rescan'; code: string; name: string }
@@ -206,6 +208,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         {canApprove(me.staff.role) && <button className="btn ghost" onClick={() => setModal({ kind: 'reports' })}>Reports</button>}
         {me.staff.role !== 'team' && <button className="btn ghost" onClick={() => setModal({ kind: 'recent' })}>Bills</button>}
         <button className="btn ghost" onClick={() => setModal({ kind: 'allergens' })}>Allergens</button>
+        <button className="btn ghost" onClick={() => setModal({ kind: 'clock' })}>Clock</button>
         <button className="btn ghost" onClick={() => setModal({ kind: 'cash' })}>Cash</button>
         <button className="btn ghost" onClick={() => setModal({ kind: 'nosale' })}>No sale</button>
         <div className="who"><span className="avatar">{me.staff.name.slice(0, 1)}</span>{me.staff.name}<span className="role">{me.staff.role}</span></div>
@@ -407,6 +410,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         </div></div>
       )}
       {modal?.kind === 'allergens' && <AllergenFinder menu={menu} onClose={() => setModal(null)} />}
+      {modal?.kind === 'clock' && <Clock onClose={() => setModal(null)} />}
       {modal?.kind === 'cash' && <Cash me={me} onClose={() => setModal(null)} onToast={setToastOk} />}
       {modal?.kind === 'recent' && <RecentBills me={me} onClose={() => setModal(null)} onToast={setToast} />}
 

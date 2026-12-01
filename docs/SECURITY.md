@@ -41,6 +41,7 @@ wherever possible, so it still holds if the API itself is compromised. Every one
 | Hide a cash shortfall | The cash count is blind: the till shows what it expected only after the count is entered. Any difference needs a reason and is recorded on the Z read, its printout and in the journal. | `make_z_report` |
 | Ring things in under someone else's name | Who did it is taken from the signed-in session, not from what the till sends. | `app_staff()`, `app_device()` |
 | Quietly change a price in the back office | Every product and site price change is journaled with old and new price. | `journal_price` trigger |
+| Clock in for a mate, or change clock times | Clocking needs that person's own PIN (with the same lockout as approvals). The time is set by the database, not the till; events must follow in order (in, break, back, out) at a site the person works at, and can never be edited or deleted. Every clock-in is journaled. | `clock_event_before` trigger |
 | Cover tracks by editing history | See the journal, below. | |
 
 ## The journal

@@ -293,3 +293,18 @@ describe('IndiCater in the back office', () => {
     await post('/v1/admin/indicater/sites/RUSTY', { outletId: null }, adminCookie);
   });
 });
+
+describe('Workforce in the back office', () => {
+  it('links staff to Workforce users, one each, and journals it', async () => {
+    const r = (await get('/v1/admin/workforce', adminCookie)).json();
+    expect(r.connected).toBe(false);
+    const s = r.staff[0];
+    expect((await post(`/v1/admin/workforce/staff/${s.id}`, { userId: 777 }, adminCookie)).statusCode).toBe(200);
+    const other = r.staff[1];
+    expect((await post(`/v1/admin/workforce/staff/${other.id}`, { userId: 777 }, adminCookie)).statusCode).toBe(409);
+    expect((await post(`/v1/admin/workforce/staff/${s.id}`, { userId: 777 })).statusCode).not.toBe(200);
+    expect((await post('/v1/admin/workforce/sites/RUSTY', { teamId: 5 }, adminCookie)).statusCode).toBe(200);
+    expect((await post('/v1/admin/workforce/match', {}, adminCookie)).statusCode).toBe(503);
+    await post(`/v1/admin/workforce/staff/${s.id}`, { userId: null }, adminCookie);
+  });
+});
