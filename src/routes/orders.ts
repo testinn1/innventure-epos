@@ -100,7 +100,8 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
 
   async function loadOrder(c: pg.PoolClient, id: string) {
     const o = await c.query(
-      `select id, order_type, table_label, covers, status, opened_by, opened_at, closed_at, service_charge_bp,
+      `select id, order_type, table_label, covers, status, opened_by, opened_at, closed_at, service_charge_bp, bill_no,
+              (select code from site where site.id = guest_order.site_id) || '-' || bill_no as bill_ref,
               service_removed_reason, order_lines_total(id) as items_pence, order_service(id) as service_pence,
               order_discount_total(id) as discount_pence, order_due(id) as due_pence, order_paid(id) as paid_pence
          from guest_order where id = $1`, [id]);
@@ -444,7 +445,7 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
       const body = receiptTicket({
         site: await siteDetails(c), server, at: new Date(), final: order.status === 'closed',
         table: label ? (/^\d+$/.test(label) ? `Table ${label}` : label) : order.order_type === 'bar' ? 'Bar' : 'Takeaway',
-        orderRef: `#${String(id).slice(0, 8).toUpperCase()}`,
+        orderRef: `Bill ${order.bill_ref as string}`,
         lines: order.lines.filter((l) => l.status === 'active').map((l) => ({
           qty: l.qty as number,
           name: l.weight_g ? `${l.name} ${((l.weight_g as number) / 1000).toFixed(3)}kg @ £${((l.price_per_kg_pence as number) / 100).toFixed(2)}/kg` : l.name as string,

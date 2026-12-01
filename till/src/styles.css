@@ -265,3 +265,8 @@ button.row.service { width: 100%; background: transparent; border: 0; padding: 0
 .allergen-list { overflow: auto; display: flex; flex-direction: column; gap: 8px; min-height: 200px; }
 .allergen-row { display: grid; grid-template-columns: 220px 1fr; gap: 12px; padding: 8px 0; border-bottom: 1px solid rgba(127,127,127,.15); }
 .aname { font-weight: 600; }
+.bill-no { margin-left: 8px; font-size: 12px; font-weight: 500; opacity: .7; }
+.find-bill { display: flex; flex-direction: column; gap: 10px; }
+.find-row { display: flex; align-items: end; gap: 10px; flex-wrap: wrap; }
+.find-row label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; opacity: .9; }
+.find-row .text-input { width: 160px; padding: 10px; }

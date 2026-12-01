@@ -96,6 +96,9 @@ describe('receipts', () => {
     expect(text).toContain('TOTAL TO PAY');
     expect(text).toContain('This is not a VAT receipt');
     expect(text).not.toContain('VAT No.');
+    const ref = (await t.call('GET', `/v1/orders/${o.id}`)).json().bill_ref;
+    expect(ref).toMatch(new RegExp(`^${SITE}-\\d+$`));
+    expect(text).toContain(`Bill ${ref}`);
   });
 
   it('prints a VAT receipt with the business details, VAT by rate and optional service', async () => {

@@ -228,6 +228,26 @@ describe('card machine edge cases', () => {
     }
   });
 
+  it('refunds a card Dojo later shows was taken after staff marked it not charged', async () => {
+    const t = await till('RUSTY');
+    const o = await bill(t);
+    fakeDojo.next = 'lost';
+    const r = await payByCard(t, o.id, o.due_pence);
+    expect((await t.call('POST', `/v1/card/${r.attempt.id}/not-paid`)).json().attempt.status).toBe('cancelled');
+    const a = (await owner.query(`select payment_intent_id, terminal_session_id, recheck_until from card_attempt where id = $1`, [r.attempt.id])).rows[0];
+    expect(a.recheck_until).not.toBeNull();
+    // Later, Dojo hears from the card machine: the card was taken.
+    fakeDojo.capture(a.terminal_session_id);
+    await (await getApp()).cardSweep(0);
+    expect(fakeDojo.refunds.some((x) => x.intentId === a.payment_intent_id)).toBe(true);
+    const after = (await owner.query(`select status, detail, recheck_until from card_attempt where id = $1`, [r.attempt.id])).rows[0];
+    expect(after).toMatchObject({ status: 'cancelled', recheck_until: null });
+    expect(after.detail).toMatch(/refunded to the card/);
+    const j = await owner.query(`select 1 from journal where event = 'card.charged_after_not_paid' and data->>'attempt' = $1`, [r.attempt.id]);
+    expect(j.rowCount).toBe(1);
+    expect((await t.call('GET', `/v1/orders/${o.id}`)).json().paid_pence).toBe(0);
+  });
+
   it('finishes a card payment even if the till is closed mid-payment', async () => {
     const t = await till('RUSTY');
     const o = await bill(t);

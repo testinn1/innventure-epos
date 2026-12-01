@@ -204,7 +204,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         <div className="muted">{me.device.name}</div>
         <div className="spacer" />
         {canApprove(me.staff.role) && <button className="btn ghost" onClick={() => setModal({ kind: 'reports' })}>Reports</button>}
-        <button className="btn ghost" onClick={() => setModal({ kind: 'recent' })}>Recent bills</button>
+        {me.staff.role !== 'team' && <button className="btn ghost" onClick={() => setModal({ kind: 'recent' })}>Bills</button>}
         <button className="btn ghost" onClick={() => setModal({ kind: 'allergens' })}>Allergens</button>
         <button className="btn ghost" onClick={() => setModal({ kind: 'cash' })}>Cash</button>
         <button className="btn ghost" onClick={() => setModal({ kind: 'nosale' })}>No sale</button>
@@ -447,7 +447,7 @@ function Basket({ order, onLine, onPark, onPrintBill, onDiscount, onMove, onCove
   return (
     <div className="lines">
       <div className="basket-head">
-        <span>{tableName(order.table_label, order.order_type)}
+        <span>{tableName(order.table_label, order.order_type)}{order.bill_no ? <span className="bill-no">#{order.bill_no}</span> : null}
           {order.order_type === 'table' && <span className="covers-pill">
             <button aria-label="Fewer guests" onClick={() => onCovers(Math.max(1, (order.covers ?? 1) - 1))}>−</button>
             {order.covers ?? '–'} guests

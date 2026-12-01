@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, money, type ClosedSummary, type Me, type Order, type Payment } from './api';
+import { api, money, type ClosedSummary, type FoundBill, type Me, type Order, type Payment } from './api';
 import { PinPad } from './PinPad';
 
 const REFUND_REASONS = ['Complaint', 'Wrong item', 'Overcharged', 'Item not available', 'Guest changed mind'];
@@ -17,6 +17,14 @@ export function RecentBills({ me, onClose, onToast }: { me: Me; onClose: () => v
   const [list, setList] = useState<ClosedSummary[] | null>(null);
   const [order, setOrder] = useState<Order | null>(null);
   const [refunding, setRefunding] = useState<Payment | null>(null);
+  // Recent: last 30 days, refunds allowed (manager). Find: any bill, any time, reprint only.
+  const [tab, setTab] = useState<'recent' | 'find'>('recent');
+  const [canRefund, setCanRefund] = useState(true);
+  const [ref, setRef] = useState('');
+  const today = new Date().toISOString().slice(0, 10);
+  const [from, setFrom] = useState(today);
+  const [to, setTo] = useState(today);
+  const [found, setFound] = useState<{ bills: FoundBill[]; more: boolean } | null>(null);
   // One key per refund, kept through retries and PIN attempts, so it can only happen once.
   const [refundKey, setRefundKey] = useState(() => crypto.randomUUID());
   const [error, setError] = useState<string | null>(null);
@@ -46,16 +54,44 @@ export function RecentBills({ me, onClose, onToast }: { me: Me; onClose: () => v
   return (
     <div className="overlay">
       <div className="dialog recent">
-        <div className="pin-title">{order ? `${order.table_label ? `Table ${order.table_label}` : TYPE[order.order_type] ?? 'Bill'} · ${money(order.due_pence)}` : 'Recent bills'}</div>
+        <div className="pin-title">{order ? `${order.bill_ref ? `${order.bill_ref} · ` : ''}${order.table_label ? `Table ${order.table_label}` : TYPE[order.order_type] ?? 'Bill'} · ${money(order.due_pence)}` : 'Bills'}</div>
+        {!order && <div className="seg">
+          <button className={`seg-btn ${tab === 'recent' ? 'on' : ''}`} onClick={() => { setTab('recent'); setError(null); }}>Last 30 days (refunds)</button>
+          <button className={`seg-btn ${tab === 'find' ? 'on' : ''}`} onClick={() => { setTab('find'); setError(null); }}>Find a bill</button>
+        </div>}
         {error && <div className="pin-error" role="alert">{error}</div>}
 
-        {!order && (
+        {!order && tab === 'find' && (
+          <div className="find-bill">
+            <form className="find-row" onSubmit={(e) => { e.preventDefault(); run(async () => setFound(await api.findBills(ref.trim() ? { ref: ref.trim() } : { from, to }))); }}>
+              <label>Bill number<input className="text-input" value={ref} placeholder="e.g. 1042" onChange={(e) => setRef(e.target.value)} /></label>
+              <span className="muted small">or dates</span>
+              <label>From<input className="text-input" type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} /></label>
+              <label>To<input className="text-input" type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} /></label>
+              <button className="btn primary" disabled={busy}>Search</button>
+            </form>
+            <div className="recent-list">
+              {found?.bills.length === 0 && <div className="muted">No bills found.</div>}
+              {found?.bills.map((b) => (
+                <button key={b.id} className="recent-row" disabled={busy} onClick={() => run(async () => { setCanRefund(false); setOrder(await api.order(b.id)); })}>
+                  <span><b>{b.bill_ref}</b> · {b.table_label ? `Table ${b.table_label}` : TYPE[b.order_type] ?? b.order_type}</span>
+                  <span className="muted small">{when(b.closed_at ?? b.opened_at)}{b.status === 'open' ? ' · open' : ''}</span>
+                  <b>{money(b.due_pence)}</b>
+                  <span className="muted small">{b.tenders ?? ''}</span>
+                </button>
+              ))}
+              {found?.more && <div className="muted small">Showing the latest 200. Narrow the dates to see others.</div>}
+            </div>
+          </div>
+        )}
+
+        {!order && tab === 'recent' && (
           <div className="recent-list">
             {list === null && !error && <div className="muted">Loading…</div>}
             {list?.length === 0 && <div className="muted">No closed bills in the last 30 days.</div>}
             {list?.map((b) => (
-              <button key={b.id} className="recent-row" disabled={busy} onClick={() => run(async () => setOrder(await api.order(b.id)))}>
-                <span>{b.table_label ? `Table ${b.table_label}` : TYPE[b.order_type] ?? b.order_type}</span>
+              <button key={b.id} className="recent-row" disabled={busy} onClick={() => run(async () => { setCanRefund(true); setOrder(await api.order(b.id)); })}>
+                <span>{b.bill_ref ? <b>{b.bill_ref} · </b> : null}{b.table_label ? `Table ${b.table_label}` : TYPE[b.order_type] ?? b.order_type}</span>
                 <span className="muted small">{when(b.closed_at)}</span>
                 <b>{money(b.due_pence)}</b>
                 {b.refunded_pence > 0 ? <span className="refunded">−{money(b.refunded_pence)}</span> : <span />}
@@ -80,9 +116,9 @@ export function RecentBills({ me, onClose, onToast }: { me: Me; onClose: () => v
                   <span>{p.tender === 'card' ? 'Card' : 'Cash'} {money(p.amount_pence)}
                     {p.gratuity_pence ? <span className="muted small"> + tip {money(p.gratuity_pence)}</span> : null}
                     {p.refunded_pence ? <span className="refunded"> refunded {money(p.refunded_pence)}</span> : null}</span>
-                  <button className="btn" disabled={busy || left <= 0} onClick={() => { setError(null); setRefundKey(crypto.randomUUID()); setRefunding(p); }}>
+                  {canRefund && <button className="btn" disabled={busy || left <= 0} onClick={() => { setError(null); setRefundKey(crypto.randomUUID()); setRefunding(p); }}>
                     {left > 0 ? 'Refund' : 'Refunded'}
-                  </button>
+                  </button>}
                 </div>
               );
             })}
@@ -90,8 +126,8 @@ export function RecentBills({ me, onClose, onToast }: { me: Me; onClose: () => v
               <div key={r.id} className="pin-error small">Card refund of {money(r.amount_pence)} failed: {r.detail}</div>
             ))}
             <div className="row-btns">
-              <button className="btn wide" disabled={busy} onClick={() => run(async () => { await api.printReceipt(order.id); onToast('Receipt sent to the printer.'); })}>Reprint receipt</button>
-              <button className="btn wide" onClick={() => { setOrder(null); setError(null); }}>All bills</button>
+              <button className="btn wide" disabled={busy} onClick={() => run(async () => { await api.printReceipt(order.id); onToast('Receipt sent to the printer.'); })}>{order.status === 'closed' ? 'Reprint receipt' : 'Print bill'}</button>
+              <button className="btn wide" onClick={() => { setOrder(null); setError(null); }}>Back to the list</button>
             </div>
           </div>
         )}

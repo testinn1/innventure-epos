@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { z } from 'zod';
 import { withTx, type ActorContext } from '../db/pool.js';
+import { roleAtLeast } from '../auth.js';
 import { HttpError } from '../lib/errors.js';
 import type { Dojo } from '../payments/dojo.js';
 
@@ -29,15 +30,54 @@ export function refundRoutes(app: FastifyInstance, opts: {
 }) {
   const { pool, dojo, ctxOf, loadOrder, managerFor } = opts;
 
-  // Recent closed bills at this site, newest first, to find one to reprint or refund.
+  const senior = (req: FastifyRequest) => {
+    if (!roleAtLeast(req.staff!.role, 'supervisor')) throw new HttpError(403, 'not_allowed', 'Past bills are for supervisors and managers');
+  };
+
+  // Recent closed bills at this site, newest first, to reprint or refund (supervisors and up).
   app.get('/v1/orders/closed', async (req) => withTx(pool, ctxOf(req), async (c) => {
+    senior(req);
     const { rows } = await c.query(
-      `select id, order_type, table_label, closed_at, order_due(id) as due_pence,
+      `select id, order_type, table_label, closed_at, order_due(id) as due_pence, bill_no,
+              (select code from site where site.id = o.site_id) || '-' || bill_no as bill_ref,
               (select coalesce(sum(amount_pence), 0) from refund r where r.order_id = o.id and r.status <> 'failed')::int as refunded_pence
          from guest_order o where status = 'closed' and closed_at > now() - interval '30 days'
         order by closed_at desc limit 60`);
     return { orders: rows };
   }));
+
+  // Find any bill at this site, from any time: by bill number, or by date range. For looking
+  // up and reprinting only; refunds stay on recent bills.
+  app.get('/v1/bills', async (req) => {
+    const q = z.object({
+      ref: z.string().trim().max(30).optional(),
+      from: z.iso.date().optional(),
+      to: z.iso.date().optional(),
+    }).parse(req.query);
+    return withTx(pool, ctxOf(req), async (c) => {
+      senior(req);
+      let no: number | null = null;
+      if (q.ref) {
+        const m = /^(?:([A-Za-z]{2,10})-)?#?(\d{1,9})$/.exec(q.ref.replace(/\s+/g, ''));
+        if (!m) throw new HttpError(400, 'bad_request', 'Type a bill number like RUSTY-1042 or 1042');
+        const code = (await c.query<{ code: string }>(`select code from site where id = app_site()`)).rows[0]!.code;
+        if (m[1] && m[1].toUpperCase() !== code) throw new HttpError(404, 'not_found', `That bill is from another site (this till is ${code})`);
+        no = Number(m[2]);
+      }
+      if (no === null && (!q.from || !q.to)) throw new HttpError(400, 'bad_request', 'Give a bill number or a date range');
+      if (q.from && q.to && q.from > q.to) throw new HttpError(400, 'bad_request', 'The start date is after the end date');
+      const { rows } = await c.query(
+        `select o.id, o.order_type, o.table_label, o.status, o.opened_at, o.closed_at, o.bill_no,
+                s.code || '-' || o.bill_no as bill_ref, order_due(o.id) as due_pence, order_paid(o.id) as paid_pence,
+                (select string_agg(distinct tender, ' + ') from payment p where p.order_id = o.id) as tenders
+           from guest_order o join site s on s.id = o.site_id
+          where ($1::int is null or o.bill_no = $1)
+            and ($2::date is null or o.opened_at >= ($2::date)::timestamp at time zone 'Europe/London')
+            and ($3::date is null or o.opened_at < ($3::date + 1)::timestamp at time zone 'Europe/London')
+          order by o.opened_at desc limit 200`, [no, q.from ?? null, q.to ?? null]);
+      return { bills: rows, more: rows.length === 200 };
+    });
+  });
 
   app.post('/v1/orders/:id/refunds', async (req) => {
     const orderId = Uuid.parse((req.params as { id: string }).id);
@@ -49,6 +89,8 @@ export function refundRoutes(app: FastifyInstance, opts: {
       const p = await c.query<{ tender: string; provider_ref: string | null }>(
         `select tender, provider_ref from payment where id = $1 and order_id = $2`, [body.paymentId, orderId]);
       if (!p.rows[0]) throw new HttpError(404, 'not_found', 'Payment not found on this bill');
+      const age = (await c.query<{ old: boolean }>(`select closed_at < now() - interval '30 days' as old from guest_order where id = $1`, [orderId])).rows[0];
+      if (age?.old) throw new HttpError(409, 'too_old', 'Refunds are for bills from the last 30 days. Older bills can be looked up and reprinted only');
       if (p.rows[0].tender === 'card' && !dojo) throw new HttpError(503, 'card_not_configured', 'Card refunds need Dojo to be connected');
       const prior = (await c.query<{ id: string; status: string; payment_id: string; amount_pence: number }>(
         `select id, status, payment_id, amount_pence from refund where order_id = $1 and idempotency_key = $2`, [orderId, body.idempotencyKey])).rows[0];

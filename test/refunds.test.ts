@@ -88,6 +88,33 @@ describe('refunds', () => {
     await expect(withTx(pool, ctx, (c) => c.query(`delete from refund where order_id = $1`, [b.id]))).rejects.toMatchObject({ code: '42501' });
   });
 
+  it('numbers bills per site, prints the number, and finds any bill by number or dates', async () => {
+    const sup = await till('FOREST', 'supervisor');
+    const a = await closedBill(sup, 'cash');
+    const b = await closedBill(sup, 'cash');
+    const oa = (await sup.call('GET', `/v1/orders/${a.id}`)).json();
+    const ob = (await sup.call('GET', `/v1/orders/${b.id}`)).json();
+    expect(ob.bill_no).toBe(oa.bill_no + 1);
+    expect(ob.bill_ref).toBe(`FOREST-${ob.bill_no}`);
+    const byRef = (await sup.call('GET', `/v1/bills?ref=${ob.bill_ref}`)).json();
+    expect(byRef.bills.map((x: { id: string }) => x.id)).toEqual([b.id]);
+    expect((await sup.call('GET', `/v1/bills?ref=${ob.bill_no}`)).json().bills[0].id).toBe(b.id);
+    expect((await sup.call('GET', `/v1/bills?ref=RUSTY-${ob.bill_no}`)).statusCode).toBe(404);
+    const today = new Date().toISOString().slice(0, 10);
+    const byDate = (await sup.call('GET', `/v1/bills?from=2020-01-01&to=${today}`)).json();
+    expect(byDate.bills.map((x: { id: string }) => x.id)).toEqual(expect.arrayContaining([a.id, b.id]));
+    expect((await sup.call('GET', '/v1/bills')).statusCode).toBe(400);
+    expect((await (await till('FOREST')).call('GET', `/v1/bills?ref=${ob.bill_no}`)).statusCode).toBe(403);
+  });
+
+  it('refuses refunds on bills closed more than 30 days ago', async () => {
+    const mgr = await till('RUSTY', 'manager');
+    const b = await closedBill(mgr, 'cash');
+    await owner.query(`begin; set local session_replication_role = replica; update guest_order set closed_at = now() - interval '31 days' where id = $1; commit;`.replace('$1', `'${b.id}'`));
+    const r = await mgr.call('POST', `/v1/orders/${b.id}/refunds`, { idempotencyKey: key(), paymentId: b.payment.id, amountPence: 100, reason: 'Too late' });
+    expect(r.json().error).toBe('too_old');
+  });
+
   it('refunds only once when the same request is sent twice', async () => {
     const mgr = await till('RUSTY', 'manager');
     const b = await closedBill(mgr, 'card');
@@ -101,8 +128,9 @@ describe('refunds', () => {
     expect((await mgr.call('POST', `/v1/orders/${b.id}/refunds`, { ...body, amountPence: 200 })).json().error).toBe('key_reused');
   });
 
-  it('lists recent closed bills', async () => {
-    const t = await till('RUSTY');
+  it('lists recent closed bills for supervisors and managers only', async () => {
+    expect((await (await till('RUSTY')).call('GET', '/v1/orders/closed')).statusCode).toBe(403);
+    const t = await till('RUSTY', 'supervisor');
     const b = await closedBill(t, 'cash');
     const list = (await t.call('GET', '/v1/orders/closed')).json();
     expect(list.orders[0]).toMatchObject({ id: b.id, due_pence: b.due, refunded_pence: 0 });

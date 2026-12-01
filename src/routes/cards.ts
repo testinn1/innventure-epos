@@ -157,7 +157,10 @@ export function cardRoutes(app: FastifyInstance, opts: {
     if (a.status !== 'unknown') throw new HttpError(409, 'not_allowed', 'Only a card payment in doubt can be marked as not paid');
     const now = await refresh(ctx, a);
     if (now.attempt.status !== 'unknown') return now;
-    return finish(ctx, a, 'cancelled', 'Checked on the card machine: not paid', 'card.not_paid');
+    const done = await finish(ctx, a, 'cancelled', 'Checked on the card machine: not paid', 'card.not_paid');
+    // Keep asking Dojo for a day: if the card was taken after all, it is refunded automatically.
+    await withTx(pool, ctx, (c) => c.query(`update card_attempt set recheck_until = now() + interval '24 hours' where id = $1`, [a.id]));
+    return done;
   });
 
   return engine;
@@ -321,7 +324,31 @@ export function cardEngine(pool: pg.Pool, dojo: Dojo | null, loadOrder: (c: pg.P
         log?.warn({ attempt: r.id, err: err instanceof Error ? err.message : String(err) }, 'card check failed');
       }
     }
-    return rows.length;
+    // Payments staff marked "not charged": if Dojo now shows the card was taken, give it back.
+    const later = (await pool.query<{ id: string; site_id: number; staff_id: number; device_id: string }>(
+      `select * from card_not_paid_to_check()`)).rows;
+    for (const r of later) {
+      const ctx = { siteId: r.site_id, staffId: r.staff_id, deviceId: r.device_id };
+      try {
+        const a = await withTx(pool, ctx, (c) => getAttempt(c, r.id));
+        const intent = await dojo.getIntent(a.payment_intent_id);
+        if (SUCCESS.has(intent.status)) {
+          const amount = intent.totalAmount?.value ?? intent.amount.value;
+          await dojo.refund(a.payment_intent_id, amount, `${a.id}-late`, 'Marked not charged on the till');
+          await withTx(pool, ctx, async (c) => {
+            await c.query(`update card_attempt set recheck_until = null, last_checked_at = now(),
+                             detail = 'Marked not charged, but Dojo later showed it taken: refunded to the card' where id = $1`, [a.id]);
+            await c.query(`select journal_app_event('card.charged_after_not_paid', $1)`,
+              [{ attempt: a.id, order: a.order_id, amount, payment_intent_id: a.payment_intent_id, refunded: true }]);
+          });
+        } else {
+          await withTx(pool, ctx, (c) => c.query(`update card_attempt set last_checked_at = now() where id = $1`, [a.id]));
+        }
+      } catch (err) {
+        log?.warn({ attempt: r.id, err: err instanceof Error ? err.message : String(err) }, 'card re-check failed');
+      }
+    }
+    return rows.length + later.length;
   }
 
   return { need, view, getAttempt, finish, refresh, settleManually, sweep };
