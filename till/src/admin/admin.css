@@ -139,3 +139,6 @@
 .mi-pill.missing { background: #fbe3e1; color: #9b2c22; }
 .mi-search { display: flex; gap: 8px; margin-bottom: 8px; }
 .mi-search input { flex: 1; }
+.ly-sections { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.ly-section b { min-width: 110px; font-size: 13px; }
+.ly-inline { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }

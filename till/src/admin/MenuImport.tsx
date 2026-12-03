@@ -5,15 +5,17 @@ import { readMenuFile } from './menuText';
 
 interface Match { plu: number; name: string; pricePence: number; score: number }
 interface Item { text: string; name: string; pricePence: number | null; extra: boolean; status: 'matched' | 'guess' | 'missing'; match: Match | null; alternatives: Match[] }
-interface Section { name: string; items: Item[] }
+interface Section { name: string; group: string | null; items: Item[] }
 interface Row extends Item { use: boolean; pick: Match | null }
-interface Sec { name: string; use: boolean; rows: Row[] }
+interface Sec { name: string; top: string; use: boolean; rows: Row[] }
 interface Found { plu: number; name: string; category: string | null; master_price_pence: number; active: boolean }
 
 const rowClass = (r: Row) => (!r.pick ? 'missing' : r.pick === r.match && r.status === 'guess' ? 'guess' : 'matched');
 
+const guessTop = (name: string) => (/room|accommodation|b ?& ?b|bed/i.test(name) ? 'Accommodation' : /retail|shop|deli|take home|merch/i.test(name) ? 'Retail' : DRINK_WORDS.test(name) ? 'Drink' : 'Food');
+
 const COLOURS = ['#e8a640', '#c0392b', '#2e86de', '#27ae60', '#8e44ad', '#16a085', '#d35400', '#7f8c8d'];
-const DRINK_WORDS = /draught|lager|ale|cider|bottle|beer|wine|red|white|rose|ros[eé]|sparkling|champagne|fizz|spirit|gin|vodka|rum|whisk|brandy|liqueur|cocktail|soft|mixer|coffee|tea|hot drink|port|sherry|drink/i;
+const DRINK_WORDS = /\b(draught|lagers?|ales?|ciders?|bottles?|bottled|beers?|wines?|red|white|rose|rosé|sparkling|champagne|fizz|spirits?|gins?|vodkas?|rums?|whiske?y|whiskies|brandy|liqueurs?|cocktails?|mocktails?|softs?|mixers?|coffees?|teas?|hot drinks|port|sherry|drinks?|on tap|cask|aperitifs?|digestifs?)\b/i;
 
 /**
  * Builds a till layout from a printed menu: read the file (in the browser), match each item to
@@ -49,7 +51,7 @@ export function MenuImport({ sites, onMade, onBack, onSignedOut, into }: {
     const r = await adminCall<{ sections: Section[]; products: number }>('POST', '/layouts/menu-match', { site, text });
     if (!r.sections.length) throw new Error('No menu items found in that text. Each item needs its own line, ideally with its price.');
     setSecs(r.sections.map((s) => ({
-      name: s.name, use: true,
+      name: s.name, top: s.group ?? guessTop(s.name), use: true,
       rows: s.items.map((i) => ({ ...i, use: !i.extra && i.status !== 'missing', pick: i.match })),
     })));
   });
@@ -59,13 +61,14 @@ export function MenuImport({ sites, onMade, onBack, onSignedOut, into }: {
 
   const pages = () => {
     const per = grid.cols * grid.rows;
-    const out: { name: string; colour: string; buttons: { pos: number; plu: number; label: null; colour: null }[] }[] = [];
-    (secs ?? []).filter((s) => s.use).forEach((s, si) => {
+    const out: { name: string; section: string; colour: string; buttons: { pos: number; plu: number; label: null; colour: null }[] }[] = [];
+    const order = ['Food', 'Drink', 'Accommodation', 'Retail'];
+    (secs ?? []).map((s, si) => ({ s, si })).filter(({ s }) => s.use).sort((a, b) => order.indexOf(a.s.top) - order.indexOf(b.s.top) || a.si - b.si).forEach(({ s, si }) => {
       const plus: number[] = [];
       for (const r of s.rows) if (r.use && r.pick && !plus.includes(r.pick.plu)) plus.push(r.pick.plu);
       for (let start = 0; start < plus.length; start += per) {
         const base = (s.name.trim() || 'Page').slice(0, start ? 17 : 20);
-        out.push({ name: start ? `${base} ${start / per + 1}` : base, colour: COLOURS[si % COLOURS.length]!,
+        out.push({ name: start ? `${base} ${start / per + 1}` : base, section: s.top.trim() || 'Food', colour: COLOURS[si % COLOURS.length]!,
           buttons: plus.slice(start, start + per).map((plu, pos) => ({ pos, plu, label: null, colour: null })) });
       }
     });
@@ -123,6 +126,9 @@ export function MenuImport({ sites, onMade, onBack, onSignedOut, into }: {
               <div className="mi-sec-head">
                 <input type="checkbox" checked={s.use} aria-label={`Use ${s.name}`} onChange={(e) => setSecs((xs) => xs && xs.map((x, i) => (i === si ? { ...x, use: e.target.checked } : x)))} />
                 <input value={s.name} maxLength={20} aria-label="Page name" onChange={(e) => setSecs((xs) => xs && xs.map((x, i) => (i === si ? { ...x, name: e.target.value } : x)))} />
+                <label className="ly-inline">Top level<select value={s.top} onChange={(e) => setSecs((xs) => xs && xs.map((x, i) => (i === si ? { ...x, top: e.target.value } : x)))}>
+                  {['Food', 'Drink', 'Accommodation', 'Retail'].map((t) => <option key={t}>{t}</option>)}
+                </select></label>
                 <span className="bo-muted">{s.rows.filter((r) => r.use && r.pick).length} buttons</span>
               </div>
               {s.use && (

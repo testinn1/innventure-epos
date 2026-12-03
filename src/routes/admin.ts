@@ -701,6 +701,7 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
     rows: z.number().int().min(3).max(8),
     pages: z.array(z.object({
       name: z.string().trim().min(1).max(20),
+      section: z.string().trim().min(1).max(20).nullable().optional(),
       colour: Colour,
       buttons: z.array(z.object({
         pos: z.number().int().min(0).max(63),
@@ -715,7 +716,7 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
     const l = (await c.query(`select id, name, cols, rows, updated_at from till_layout where id = $1`, [id])).rows[0];
     if (!l) throw new HttpError(404, 'not_found', 'Layout not found');
     const pages = (await c.query(
-      `select p.id, p.name, p.colour, coalesce(json_agg(json_build_object('pos', b.pos, 'plu', b.plu, 'label', b.label, 'colour', b.colour,
+      `select p.id, p.name, p.section, p.colour, coalesce(json_agg(json_build_object('pos', b.pos, 'plu', b.plu, 'label', b.label, 'colour', b.colour,
                 'name', (select name from product where plu = b.plu)) order by b.pos) filter (where b.id is not null), '[]') as buttons
          from till_layout_page p left join till_layout_button b on b.page_id = p.id
         where p.layout_id = $1 group by p.id order by p.sort, p.id`, [id])).rows;
@@ -748,20 +749,23 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
       if (b.copyFrom) {
         const src = await loadLayout(c, b.copyFrom);
         await c.query(`update till_layout set cols = $2, rows = $3 where id = $1`, [id, src.cols, src.rows]);
-        for (const [i, p] of (src.pages as { name: string; colour: string | null; buttons: { pos: number; plu: number; label: string | null; colour: string | null }[] }[]).entries()) {
-          const pid = (await c.query<{ id: number }>(`insert into till_layout_page (layout_id, name, colour, sort) values ($1, $2, $3, $4) returning id`, [id, p.name, p.colour, i])).rows[0]!.id;
+        for (const [i, p] of (src.pages as { name: string; section: string | null; colour: string | null; buttons: { pos: number; plu: number; label: string | null; colour: string | null }[] }[]).entries()) {
+          const pid = (await c.query<{ id: number }>(`insert into till_layout_page (layout_id, name, section, colour, sort) values ($1, $2, $3, $4, $5) returning id`, [id, p.name, p.section, p.colour, i])).rows[0]!.id;
           for (const x of p.buttons) await c.query(`insert into till_layout_button (page_id, pos, plu, label, colour) values ($1, $2, $3, $4, $5)`, [pid, x.pos, x.plu, x.label, x.colour]);
         }
       } else if (b.fromSite) {
         // One page per category, in course order, one button per product (sizes share one).
-        const rows = (await c.query<{ category: string; plu: number; name: string; measure: string | null; course: string }>(
-          `select coalesce(p.category, 'Other') as category, p.plu, p.name, p.measure, p.default_course as course
+        // Sections: Drink for drinks, Accommodation for rooms, Food for the rest.
+        const rows = (await c.query<{ category: string; plu: number; name: string; measure: string | null; course: string; accommodation: boolean }>(
+          `select coalesce(p.category, 'Other') as category, p.plu, p.name, p.measure, p.default_course as course, p.accommodation
              from site_product sp join product p on p.id = sp.product_id join site s on s.id = sp.site_id
             where s.code = $1 and sp.available and p.active
-            order by array_position(array['drinks','small','large','dessert','none'], p.default_course::text), p.category nulls last, p.name`, [b.fromSite])).rows;
+            order by p.accommodation, array_position(array['small','large','dessert','none','drinks'], p.default_course::text), p.category nulls last, p.name`, [b.fromSite])).rows;
         const byCat = new Map<string, number[]>();
+        const sectionOf = new Map<string, string>();
         const seen = new Set<string>();
         for (const r of rows) {
+          if (!sectionOf.has(r.category)) sectionOf.set(r.category, r.accommodation ? 'Accommodation' : r.course === 'drinks' ? 'Drink' : 'Food');
           const base = (r.measure && r.name.endsWith(` ${r.measure}`) ? r.name.slice(0, -r.measure.length - 1) : r.name).toLowerCase();
           const k = `${r.category}|${base}`;
           if (seen.has(k)) continue;
@@ -771,8 +775,8 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
         let sort = 0;
         for (const [cat, plus] of byCat) {
           for (let start = 0; start < plus.length && sort < 20; start += 25) {
-            const pid = (await c.query<{ id: number }>(`insert into till_layout_page (layout_id, name, sort) values ($1, $2, $3) returning id`,
-              [id, (start ? `${cat} ${start / 25 + 1}` : cat).slice(0, 20), sort++])).rows[0]!.id;
+            const pid = (await c.query<{ id: number }>(`insert into till_layout_page (layout_id, name, section, sort) values ($1, $2, $3, $4) returning id`,
+              [id, (start ? `${cat} ${start / 25 + 1}` : cat).slice(0, 20), sectionOf.get(cat) ?? 'Food', sort++])).rows[0]!.id;
             for (const [i, plu] of plus.slice(start, start + 25).entries()) {
               await c.query(`insert into till_layout_button (page_id, pos, plu) values ($1, $2, $3)`, [pid, i, plu]);
             }
@@ -820,7 +824,7 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
       if (!r.rowCount) throw new HttpError(404, 'not_found', 'Layout not found');
       await c.query(`delete from till_layout_page where layout_id = $1`, [id]);
       for (const [i, p] of b.pages.entries()) {
-        const pid = (await c.query<{ id: number }>(`insert into till_layout_page (layout_id, name, colour, sort) values ($1, $2, $3, $4) returning id`, [id, p.name, p.colour, i])).rows[0]!.id;
+        const pid = (await c.query<{ id: number }>(`insert into till_layout_page (layout_id, name, section, colour, sort) values ($1, $2, $3, $4, $5) returning id`, [id, p.name, p.section ?? null, p.colour, i])).rows[0]!.id;
         for (const x of p.buttons) await c.query(`insert into till_layout_button (page_id, pos, plu, label, colour) values ($1, $2, $3, $4, $5)`, [pid, x.pos, x.plu, x.label, x.colour]);
       }
       await c.query(`update till_layout set updated_at = now() where id = $1`, [id]);

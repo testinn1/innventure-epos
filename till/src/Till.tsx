@@ -102,7 +102,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   const [hasPlan, setHasPlan] = useState(false);
   const [orders, setOrders] = useState<OrderSummary[]>([]);
   const [order, setOrder] = useState<Order | null>(null);
-  const [tab, setTab] = useState<MenuItem['course']>('drinks');
+  const [tab, setTab] = useState<string>('Food');
   const [category, setCategory] = useState<string | null>(null);
   const [sizes, setSizes] = useState<Tile | null>(null);
   const [modal, setModal] = useState<Modal>(null);
@@ -137,8 +137,8 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
       setNotes(r.notes ?? []);
       setLimits(r.limits ?? []);
       setAlcoholNow(r.alcoholAllowedNow ?? true);
-      const first = COURSES.find((c) => r.items.some((i) => i.course === c.id));
-      if (first) setTab(first.id);
+      const first = TOP_LEVELS.find((t) => r.items.some((i) => topLevel(i) === t));
+      if (first) setTab(first);
     }).catch(fail);
     refreshOrders();
   }, [refreshOrders]);
@@ -248,9 +248,9 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
 
   const remaining = order ? order.due_pence - order.paid_pence : 0;
   const unsent = order ? order.lines.filter((l) => l.status === 'active' && !l.sent_at).length : 0;
-  const tabs = COURSES.filter((c) => menu.some((i) => i.course === c.id));
-  // Within a course tab, group by the product's category (Red Wine, Gin, Large Plates...).
-  const categories = [...new Set(menu.filter((i) => i.course === tab).map((i) => i.category))];
+  // Top level Food, Drink, Accommodation; under each, the product's category (Large Plates, Red Wine, Soft Drinks...).
+  const tabs = TOP_LEVELS.filter((t) => menu.some((i) => topLevel(i) === t));
+  const categories = [...new Set(menu.filter((i) => topLevel(i) === tab).map((i) => i.category))];
   const activeCategory = category && categories.includes(category) ? category : categories[0] ?? null;
 
   return (
@@ -292,7 +292,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
           onAdd={add} onSizes={setSizes} /> : <>
         <nav className="tabs">
           {tabs.map((c) => (
-            <button key={c.id} className={`tab ${tab === c.id ? 'on' : ''}`} onClick={() => { setTab(c.id); setCategory(null); }}>{c.label}</button>
+            <button key={c} className={`tab ${tab === c ? 'on' : ''}`} onClick={() => { setTab(c); setCategory(null); }}>{c}</button>
           ))}
         </nav>
         {categories.length > 1 && (
@@ -303,7 +303,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
           </nav>
         )}
         <div className="grid">
-          {tiles(menu.filter((i) => i.course === tab && (categories.length <= 1 || i.category === activeCategory))).map((t) =>
+          {tiles(menu.filter((i) => topLevel(i) === tab && (categories.length <= 1 || i.category === activeCategory))).map((t) =>
             t.items.length === 1 ? (
               <button key={t.key} className={`product ${soldOut(limitOf(t.items[0]!.plu)) ? 'soldout' : ''}`} disabled={busy || order?.status === 'closed'} onClick={() => add(t.items[0]!)}>
                 <span className="pname">{t.items[0]!.name}</span>
@@ -843,6 +843,9 @@ function LimitTag({ limit }: { limit: ItemLimit | undefined }) {
   return <span className="limit-tag">{soldOut(limit) ? ' · SOLD OUT' : ` · ${limit.remaining} left`}</span>;
 }
 
+const TOP_LEVELS = ['Food', 'Drink', 'Accommodation'];
+const topLevel = (i: MenuItem) => (i.accommodation ? 'Accommodation' : i.course === 'drinks' ? 'Drink' : 'Food');
+
 /** The site's till layout: pages of buttons in the places a manager set in the back office. */
 function LayoutGrid({ layout, menu, limits, page, onPage, disabled, onAdd, onSizes }: {
   layout: MenuLayout; menu: MenuItem[]; limits: ItemLimit[]; page: number; onPage: (n: number) => void; disabled: boolean;
@@ -857,15 +860,34 @@ function LayoutGrid({ layout, menu, limits, page, onPage, disabled, onAdd, onSiz
     for (const v of g.values()) v.sort((a, b) => a.price_pence - b.price_pence);
     return g;
   }, [menu]);
+  const sections = layout.pages.some((pg) => pg.section) ? [...new Set(layout.pages.map((pg) => pg.section ?? 'Other'))] : [];
   const cells = Array.from({ length: layout.cols * layout.rows }, (_, pos) => p?.buttons.find((b) => b.pos === pos) ?? null);
   return (
     <>
-      <nav className="tabs">
-        {layout.pages.map((pg, i) => (
-          <button key={pg.id} className={`tab ${pg === p ? 'on' : ''}`} style={pg.colour && pg === p ? { background: pg.colour, borderColor: pg.colour, color: '#111' } : undefined}
-            onClick={() => onPage(i)}>{pg.name}</button>
-        ))}
-      </nav>
+      {sections.length ? (
+        <>
+          {/* Top level (Food, Drink, Accommodation, Retail), then that section's pages. */}
+          <nav className="tabs">
+            {sections.map((s) => (
+              <button key={s} className={`tab ${s === (p?.section ?? 'Other') ? 'on' : ''}`}
+                onClick={() => onPage(layout.pages.findIndex((pg) => (pg.section ?? 'Other') === s))}>{s}</button>
+            ))}
+          </nav>
+          <nav className="cats">
+            {layout.pages.map((pg, i) => (pg.section ?? 'Other') !== (p?.section ?? 'Other') ? null : (
+              <button key={pg.id} className={`cat ${pg === p ? 'on' : ''}`} style={pg.colour && pg === p ? { background: pg.colour, borderColor: pg.colour, color: '#111' } : undefined}
+                onClick={() => onPage(i)}>{pg.name}</button>
+            ))}
+          </nav>
+        </>
+      ) : (
+        <nav className="tabs">
+          {layout.pages.map((pg, i) => (
+            <button key={pg.id} className={`tab ${pg === p ? 'on' : ''}`} style={pg.colour && pg === p ? { background: pg.colour, borderColor: pg.colour, color: '#111' } : undefined}
+              onClick={() => onPage(i)}>{pg.name}</button>
+          ))}
+        </nav>
+      )}
       <div className="grid layout-grid" style={{ gridTemplateColumns: `repeat(${layout.cols}, 1fr)`, gridTemplateRows: `repeat(${layout.rows}, 1fr)` }}>
         {cells.map((b, pos) => {
           const item = b ? byPlu.get(b.plu) : undefined;

@@ -253,19 +253,22 @@ describe('table plans and till layouts', () => {
     const l = (await post('/v1/admin/layouts', { name: 'Pub standard', fromSite: 'RUSTY' }, adminCookie)).json();
     expect(l.pages.length).toBeGreaterThan(0);
     expect(l.pages[0].buttons.length).toBeGreaterThan(0);
+    expect(l.pages.every((p: { section: string | null }) => ['Food', 'Drink', 'Accommodation'].includes(p.section ?? ''))).toBe(true);
     const save = {
       name: 'Pub standard', cols: 5, rows: 4,
-      pages: [{ name: 'Favourites', colour: '#e8a640', buttons: [
+      pages: [{ name: 'Favourites', section: 'Drink', colour: '#e8a640', buttons: [
         { pos: 0, plu: 221413, label: 'Coke', colour: '#c0392b' },
         { pos: 6, plu: 237713, label: null, colour: null },
       ] }],
     };
     const saved = (await post(`/v1/admin/layouts/${l.id}`, save, adminCookie)).json();
     expect(saved.pages[0].buttons.map((b: { pos: number }) => b.pos)).toEqual([0, 6]);
+    expect(saved.pages[0].section).toBe('Drink');
     expect((await post(`/v1/admin/layouts/${l.id}`, { ...save, pages: [{ ...save.pages[0], buttons: [{ pos: 25, plu: 221413, label: null, colour: null }] }] }, adminCookie)).statusCode).toBe(400);
     expect((await post(`/v1/admin/layouts/${l.id}`, { ...save, pages: [{ ...save.pages[0], buttons: [{ pos: 1, plu: 999999999, label: null, colour: null }] }] }, adminCookie)).statusCode).toBe(400);
     const copy = (await post('/v1/admin/layouts', { name: 'Pub copy', copyFrom: l.id }, adminCookie)).json();
     expect(copy.pages[0].buttons).toHaveLength(2);
+    expect(copy.pages[0].section).toBe('Drink');
     expect((await post('/v1/admin/sites/RUSTY/layout', { layoutId: l.id }, adminCookie)).statusCode).toBe(200);
     expect((await get('/v1/admin/layouts', adminCookie)).json().layouts.find((x: { id: number }) => x.id === l.id).sites).toEqual(['RUSTY']);
     await post('/v1/admin/sites/RUSTY/layout', { layoutId: null }, adminCookie);

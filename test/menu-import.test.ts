@@ -45,6 +45,11 @@ describe('reading a menu', () => {
     expect(m[1]!.items[0]!.alternatives.map((a) => a.plu)).not.toContain(3);
   });
 
+  it('takes FOOD and DRINKS headings as the top level, not as pages', () => {
+    const s = parseMenu('FOOD\nSTARTERS\nSoup 6.50\nMAINS\nPie 14.00\nDRINKS\nRED WINE\nMerlot 7.00\nRooms\nDouble room 120.00');
+    expect(s.map((x) => [x.name, x.group])).toEqual([['STARTERS', 'Food'], ['MAINS', 'Food'], ['RED WINE', 'Drink'], ['Accommodation', 'Accommodation']]);
+  });
+
   it('ignores lines too long to be a menu item', () => {
     expect(parseMenu(`MAINS\n${'x'.repeat(300)} 9.95`)).toEqual([]);
   });

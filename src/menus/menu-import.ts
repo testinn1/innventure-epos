@@ -3,7 +3,7 @@
 // itself is read in the browser, so the server only ever sees plain text.
 
 export interface MenuLine { text: string; name: string; prices: number[]; extra: boolean }
-export interface MenuSection { name: string; lines: MenuLine[] }
+export interface MenuSection { name: string; group: string | null; lines: MenuLine[] }
 export interface Candidate { plu: number; name: string; pricePence: number; group: string; category: string | null }
 export interface Match { plu: number; name: string; pricePence: number; score: number }
 export interface MatchedItem {
@@ -11,7 +11,7 @@ export interface MatchedItem {
   status: 'matched' | 'guess' | 'missing';
   match: Match | null; alternatives: Match[];
 }
-export interface MatchedSection { name: string; items: MatchedItem[] }
+export interface MatchedSection { name: string; group: string | null; items: MatchedItem[] }
 
 export const MAX_MENU_CHARS = 100_000;
 const MATCH = 0.78;   // at or above: matched
@@ -30,6 +30,11 @@ const SECTION_WORDS = new Set([
   'soft drinks', 'softs', 'mixers', 'hot drinks', 'coffee', 'coffees', 'tea', 'teas', 'low and no', 'alcohol free', 'no and low',
   'fish and chips', 'sauces', 'drinks', 'aperitifs', 'digestifs', 'ports', 'port', 'sherry', 'dessert wine',
 ]);
+// Headings that name a whole part of the menu, not a page: they set the till's top level.
+const TOP: Record<string, string> = {
+  food: 'Food', 'food menu': 'Food', drinks: 'Drink', drink: 'Drink', 'drinks menu': 'Drink', bar: 'Drink',
+  rooms: 'Accommodation', accommodation: 'Accommodation', retail: 'Retail', shop: 'Retail', deli: 'Retail', 'to take home': 'Retail',
+};
 const STOP = new Set(['the', 'a', 'an', 'and', 'with', 'of', 'in', 'on', 'our', 'served', 'v', 'vg', 've', 'gf', 'gfa', 'df', 'dfa', 'vgo', 'vo', 'n', 'pb', 'vga']);
 
 /** Lower case, no accents or punctuation, "&" as "and". */
@@ -82,6 +87,7 @@ function looksLikeHeading(name: string): boolean {
 export function parseMenu(text: string): MenuSection[] {
   const sections: MenuSection[] = [];
   let cur: MenuSection | null = null;
+  let group: string | null = null;
   const lines = text.slice(0, MAX_MENU_CHARS).split(/\r?\n/).map((l) => l.replace(/\t/g, ' ').trim()).filter(Boolean);
   for (const raw of lines) {
     if (raw.length > 200) continue;
@@ -92,14 +98,15 @@ export function parseMenu(text: string): MenuSection[] {
       continue;
     }
     if (!name || !/[a-z]/i.test(name)) continue;
+    if (!prices.length && TOP[norm(name)]) { group = TOP[norm(name)]!; cur = null; continue; }
     if (!prices.length && looksLikeHeading(name)) {
-      cur = { name: name.replace(/:\s*$/, '').trim(), lines: [] };
+      cur = { name: name.replace(/:\s*$/, '').trim(), group, lines: [] };
       sections.push(cur);
       continue;
     }
     if (!prices.length && (name.split(' ').length > 8 || /[.!?]$/.test(name))) continue;   // a description
     if (!cur && !prices.length) continue;                                                   // a title or welcome line above the first section
-    if (!cur) { cur = { name: 'Menu', lines: [] }; sections.push(cur); }
+    if (!cur) { cur = { name: group ?? 'Menu', group, lines: [] }; sections.push(cur); }
     cur.lines.push({ text: raw, name, prices, extra: /^(add|extra|\+)\b/i.test(name) || raw.startsWith('+') });
   }
   return sections.filter((s) => s.lines.length);
@@ -154,6 +161,7 @@ export function matchMenu(sections: MenuSection[], products: Candidate[]): Match
   const groups = [...groupCandidates(products).values()];
   return sections.map((s) => ({
     name: s.name.slice(0, 20),
+    group: s.group,
     items: s.lines.flatMap((l): MatchedItem[] => {
       const price = l.prices[0] ?? null;
       const scored = groups.map((members) => {

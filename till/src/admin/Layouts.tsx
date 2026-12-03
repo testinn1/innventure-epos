@@ -4,7 +4,7 @@ import { MenuImport } from './MenuImport';
 import { Modal, type PageProps, useAction, useLoad } from './shared';
 
 interface Button { pos: number; plu: number; label: string | null; colour: string | null; name?: string }
-interface Page { name: string; colour: string | null; buttons: Button[] }
+interface Page { name: string; section: string | null; colour: string | null; buttons: Button[] }
 interface Layout { id: number; name: string; cols: number; rows: number; pages: Page[]; sites: string[] }
 interface Summary { id: number; name: string; cols: number; rows: number; pages: number; sites: string[]; updated_at: string }
 interface Product { plu: number; name: string; category: string | null; master_price_pence: number; active: boolean }
@@ -120,7 +120,7 @@ function Editor({ id, sites, onBack, onSignedOut }: { id: number; sites: { code:
   };
   const save = () => act.run(async () => {
     const body = { name: l.name, cols: l.cols, rows: l.rows,
-      pages: l.pages.map((pg) => ({ name: pg.name, colour: pg.colour, buttons: pg.buttons.map(({ name: _n, ...b }) => b) })) };
+      pages: l.pages.map((pg) => ({ name: pg.name, section: pg.section?.trim() || null, colour: pg.colour, buttons: pg.buttons.map(({ name: _n, ...b }) => b) })) };
     setL(await adminCall<Layout>('POST', `/layouts/${id}`, body));
     setDirty(false);
     setNote(`Saved.${l.sites.length ? ` Tills at ${l.sites.join(', ')} pick it up when they next sign in.` : ''}`);
@@ -140,19 +140,26 @@ function Editor({ id, sites, onBack, onSignedOut }: { id: number; sites: { code:
         <label>Rows<select value={l.rows} onChange={(e) => update((x) => ({ ...x, rows: Number(e.target.value) }))}>{[3, 4, 5, 6, 7, 8].map((v) => <option key={v}>{v}</option>)}</select></label>
       </div>
 
-      <div className="fp-areas">
-        {l.pages.map((pg, i) => (
-          <button key={i} className={`bo-btn small ${i === page ? 'primary' : ''}`} style={pg.colour ? { borderBottom: `3px solid ${pg.colour}` } : undefined}
-            onClick={() => { setPage(i); setCell(null); }}>{pg.name}</button>
+      <p className="bo-muted">The till shows the top level first (Food, Drink, Accommodation, Retail), then the pages in it. Pages with no top level show under Other.</p>
+      <div className="ly-sections">
+        {[...new Set(l.pages.map((pg) => pg.section || 'Other'))].map((sec) => (
+          <div key={sec} className="fp-areas ly-section"><b>{sec}</b>
+            {l.pages.map((pg, i) => (pg.section || 'Other') !== sec ? null : (
+              <button key={i} className={`bo-btn small ${i === page ? 'primary' : ''}`} style={pg.colour ? { borderBottom: `3px solid ${pg.colour}` } : undefined}
+                onClick={() => { setPage(i); setCell(null); }}>{pg.name}</button>
+            ))}
+          </div>
         ))}
-        <button className="bo-btn small" disabled={l.pages.length >= 20} onClick={() => { update((x) => ({ ...x, pages: [...x.pages, { name: `Page ${x.pages.length + 1}`, colour: null, buttons: [] }] })); setPage(l.pages.length); }}>+ Page</button>
+        <div className="fp-areas"><button className="bo-btn small" disabled={l.pages.length >= 20} onClick={() => { update((x) => ({ ...x, pages: [...x.pages, { name: `Page ${x.pages.length + 1}`, section: x.pages[page]?.section ?? 'Food', colour: null, buttons: [] }] })); setPage(l.pages.length); }}>+ Page</button></div>
       </div>
 
       {p ? (
         <div className="fp-wrap">
           <div>
             <div className="ly-page-tools">
-              <input value={p.name} maxLength={20} aria-label="Page name" onChange={(e) => setPageData((pg) => ({ ...pg, name: e.target.value }))} />
+              <label className="ly-inline">Top level<input value={p.section ?? ''} maxLength={20} list="ly-top-levels" placeholder="Food" onChange={(e) => setPageData((pg) => ({ ...pg, section: e.target.value || null }))} /></label>
+              <datalist id="ly-top-levels"><option value="Food" /><option value="Drink" /><option value="Accommodation" /><option value="Retail" /></datalist>
+              <label className="ly-inline">Page<input value={p.name} maxLength={20} aria-label="Page name" onChange={(e) => setPageData((pg) => ({ ...pg, name: e.target.value }))} /></label>
               <span className="ly-swatches">{[null, ...COLOURS].map((c) => (
                 <button key={c ?? 'none'} className={`ly-swatch ${p.colour === c ? 'on' : ''}`} style={{ background: c ?? 'transparent' }} aria-label={c ? `Page colour ${c}` : 'No colour'}
                   onClick={() => setPageData((pg) => ({ ...pg, colour: c }))} />

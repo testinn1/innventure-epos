@@ -17,7 +17,7 @@ export interface ItemLimit { plu: number; remaining: number | null; until_date: 
 export interface Menu { items: MenuItem[]; layout: MenuLayout | null; modifierGroups: ModifierGroup[]; notes: { applies_to: string; text: string }[]; limits: ItemLimit[]; alcoholAllowedNow: boolean }
 export interface Allergens { contains: string[]; may_contain: string[]; missing: string[]; free_from?: string[]; vegetarian: boolean | null; vegan: boolean | null }
 export interface LayoutButton { pos: number; plu: number; label: string | null; colour: string | null }
-export interface MenuLayout { id: number; name: string; cols: number; rows: number; pages: { id: number; name: string; colour: string | null; buttons: LayoutButton[] }[] }
+export interface MenuLayout { id: number; name: string; cols: number; rows: number; pages: { id: number; name: string; section?: string | null; colour: string | null; buttons: LayoutButton[] }[] }
 export interface PlanTable {
   id: number; area_id: number; label: string; seats: number; shape: 'square' | 'round' | 'rect'; x: number; y: number; w: number; h: number;
   order_id: string | null; covers: number | null; opened_at: string | null; left_pence: number | null; due_pence: number | null;

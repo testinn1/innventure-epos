@@ -233,7 +233,7 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
     if (lay) {
       const sold = new Set(rows.map((r) => r.plu));
       const pages = (await pool.query(
-        `select p.id, p.name, p.colour, coalesce(json_agg(json_build_object('pos', b.pos, 'plu', b.plu, 'label', b.label, 'colour', b.colour)
+        `select p.id, p.name, p.section, p.colour, coalesce(json_agg(json_build_object('pos', b.pos, 'plu', b.plu, 'label', b.label, 'colour', b.colour)
                   order by b.pos) filter (where b.id is not null), '[]') as buttons
            from till_layout_page p left join till_layout_button b on b.page_id = p.id
           where p.layout_id = $1 group by p.id order by p.sort, p.id`, [lay.id])).rows;
