@@ -13,7 +13,7 @@ Deploying on Railway: [docs/DEPLOY.md](docs/DEPLOY.md)
 - Nine sites, VAT codes with dated rates, PLUs with per-site names and prices
 - Till enrolment, PIN sign-in with lockout, sessions tied to the till
 - Open an order, add items (price always from the back office), void with manager approval,
-  cash and Dojo card machine payments (split bills, signature checks, tips, payments in doubt), manager-approved refunds, discounts, comps and staff meals from manager-set rules, cash float, lifts and paid outs, table plans (covers, moving tables) and till layouts set in the back office, selling by weight from Avery Berkel scale labels and scanning barcodes, IndiCater sales out and allergens in, close only when fully paid, no-sale with approval
+  cash and Dojo card machine payments (split bills, signature checks, tips, payments in doubt), manager-approved refunds, discounts, comps and staff meals from manager-set rules, cash float, lifts and paid outs, table plans (covers, moving tables) and till layouts set in the back office (or built from an uploaded menu), selling by weight from Avery Berkel scale labels and scanning barcodes, IndiCater sales out and allergens in, close only when fully paid, no-sale with approval
 - Hash-chained, append-only journal of every sale step, with a verify check
 - One open bill per table, enforced by the database
 - Courses: send the whole check, drinks and the first food course go straight away, later

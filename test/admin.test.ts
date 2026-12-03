@@ -270,6 +270,36 @@ describe('table plans and till layouts', () => {
     expect((await get('/v1/admin/layouts', adminCookie)).json().layouts.find((x: { id: number }) => x.id === l.id).sites).toEqual(['RUSTY']);
     await post('/v1/admin/sites/RUSTY/layout', { layoutId: null }, adminCookie);
   });
+  it('matches a printed menu to what a site sells, without saving anything', async () => {
+    const text = 'DESSERTS\nEton Mess 8.95\nMeringue, strawberries and cream.\nApple Pie £8.95\nChocolate Brownie\n9.95\n'
+      + 'COCKTAILS\nEspresso Martini 10.50\nUnicorn Tears 12.00\nBRANDY\nMartell 4.90 9.80';
+    const site = (await owner.query(`select id from site where code = 'DARRYS'`)).rows[0].id;
+    for (const [plu, name, price, measure] of [[99931, 'Eton Mess', 895, null], [99932, 'Apple Pie', 895, null], [99933, 'Chocolate Fudge Brownie', 995, null],
+      [99934, 'FM Brownie', 0, null], [99935, 'CKC Espresso Martini', 1050, null], [99936, 'CKC French Martini', 1050, null],
+      [99937, 'Martell 25ml', 490, '25ml'], [99938, 'Martell 50ml', 980, '50ml']] as const) {
+      const id = (await owner.query(`insert into product (plu, name, vat_code_id, default_course, master_price_pence, station, measure)
+        values ($1, $2, 2, 'none', $3, 'none', $4) returning id`, [plu, name, price, measure])).rows[0].id;
+      await owner.query(`insert into site_product (site_id, product_id, available) values ($1, $2, true)`, [site, id]);
+    }
+    const before = (await owner.query(`select count(*)::int as n from till_layout`)).rows[0].n;
+    const res = await post('/v1/admin/layouts/menu-match', { site: 'DARRYS', text }, adminCookie);
+    expect(res.statusCode).toBe(200);
+    const r = res.json();
+    const row = (s: number, i: number) => { const x = r.sections[s].items[i]; return [x.name, x.status, x.match?.plu ?? null]; };
+    expect(r.sections.map((s: { name: string }) => s.name)).toEqual(['DESSERTS', 'COCKTAILS', 'BRANDY']);
+    expect(r.sections[0].items).toHaveLength(3);
+    expect(row(0, 0)).toEqual(['Eton Mess', 'matched', 99931]);
+    expect(row(0, 1)).toEqual(['Apple Pie', 'matched', 99932]);
+    expect(row(0, 2)).toEqual(['Chocolate Brownie', 'matched', 99933]);
+    expect(row(1, 0)).toEqual(['Espresso Martini', 'matched', 99935]);
+    expect(row(1, 1)).toEqual(['Unicorn Tears', 'missing', null]);
+    expect(row(2, 0)).toEqual(['Martell', 'matched', 99937]);
+    expect((await owner.query(`select count(*)::int as n from till_layout`)).rows[0].n).toBe(before);
+    expect((await post('/v1/admin/layouts/menu-match', { site: 'DARRYS', text })).statusCode).not.toBe(200);
+    expect((await post('/v1/admin/layouts/menu-match', { site: 'NOPE', text }, adminCookie)).statusCode).toBe(404);
+    expect((await post('/v1/admin/layouts/menu-match', { site: 'RUSTY', text: 'x'.repeat(100_001) }, adminCookie)).statusCode).toBe(400);
+  });
+
   it('lists the prices per kg for the scale software', async () => {
     const site = (await owner.query(`select id from site where code = 'CHEESE'`)).rows[0].id;
     const id = (await owner.query(`insert into product (plu, name, vat_code_id, default_course, master_price_pence, station, sold_by_weight)

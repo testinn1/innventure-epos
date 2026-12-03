@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { adminCall, pounds } from './api';
+import { MenuImport } from './MenuImport';
 import { Modal, type PageProps, useAction, useLoad } from './shared';
 
 interface Button { pos: number; plu: number; label: string | null; colour: string | null; name?: string }
@@ -17,13 +18,16 @@ export function Layouts({ sites, onSignedOut }: PageProps) {
   const act = useAction(onSignedOut);
   const [open, setOpen] = useState<number | null>(null);
   const [adding, setAdding] = useState(false);
+  const [fromMenu, setFromMenu] = useState(false);
   void sites;
 
+  if (fromMenu) return <MenuImport sites={siteList.data?.sites ?? []} onSignedOut={onSignedOut} onBack={() => setFromMenu(false)}
+    onMade={(id) => { setFromMenu(false); setOpen(id); }} />;
   if (open) return <Editor id={open} onSignedOut={onSignedOut} onBack={() => { setOpen(null); list.reload(); }} />;
 
   return (
     <section>
-      <div className="bo-head"><h1>Till layouts</h1><button className="bo-btn primary" onClick={() => setAdding(true)}>New layout</button></div>
+      <div className="bo-head"><h1>Till layouts</h1><span className="bo-head-actions"><button className="bo-btn" onClick={() => setFromMenu(true)}>New from a menu</button> <button className="bo-btn primary" onClick={() => setAdding(true)}>New layout</button></span></div>
       <p className="bo-muted">A layout puts buttons in fixed places on pages. Several sites can share one; prices and what is sold still come from each site, so a button for something a site does not sell is simply left blank there. Sites with no layout show products by course and category.</p>
       {(list.error || act.error) && <div className="bo-error">{list.error ?? act.error}</div>}
       <table className="bo-table">

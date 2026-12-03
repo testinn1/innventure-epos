@@ -13,6 +13,7 @@ import type { Config } from '../config.js';
 import { applyPlan, buildPlan } from '../import/tevalis.js';
 import { HttpError } from '../lib/errors.js';
 import { testTicket } from '../print/tickets.js';
+import { type Candidate, MAX_MENU_CHARS, matchMenu, parseMenu } from '../menus/menu-import.js';
 
 const COOKIE = 'epos_admin';
 const Email = z.string().trim().toLowerCase().email().max(120);
@@ -780,6 +781,25 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
       }
       await c.query(`update till_layout set updated_at = now() where id = $1`, [id]);
       return loadLayout(c, id);
+    });
+  });
+
+  // Reads a menu's text (the file is read in the browser) and matches each item to what the site sells.
+  // Nothing is saved: the result is reviewed and then saved as a normal layout.
+  app.post('/v1/admin/layouts/menu-match', { bodyLimit: 512 * 1024 }, async (req) => {
+    const b = z.object({ site: SiteCode, text: z.string().min(1).max(MAX_MENU_CHARS) }).strict().parse(req.body);
+    return asAdmin(req, async (c) => {
+      const s = (await c.query(`select id from site where code = $1`, [b.site])).rows[0];
+      if (!s) throw new HttpError(404, 'not_found', 'Site not found');
+      const products = (await c.query<{ plu: number; name: string; price: number; measure: string | null; category: string | null }>(
+        `select p.plu, coalesce(sp.name_override, p.name) as name, coalesce(sp.price_pence, p.master_price_pence) as price, p.measure, p.category
+           from site_product sp join product p on p.id = sp.product_id
+          where sp.site_id = $1 and sp.available and p.active order by p.name, p.plu`, [s.id])).rows.map((r): Candidate => ({
+        plu: r.plu, name: r.name, pricePence: r.price, category: r.category,
+        group: r.measure && r.name.endsWith(` ${r.measure}`) ? r.name.slice(0, -r.measure.length - 1) : r.name,
+      }));
+      const sections = parseMenu(b.text);
+      return { sections: matchMenu(sections, products), products: products.length };
     });
   });
 

@@ -44,7 +44,7 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo |
       useDefaults: false,
       directives: {
         defaultSrc: ["'none'"], scriptSrc: ["'self'"], styleSrc: ["'self'"], fontSrc: ["'self'"],
-        imgSrc: ["'self'", 'data:'], connectSrc: ["'self'"], manifestSrc: ["'self'"],
+        imgSrc: ["'self'", 'data:'], connectSrc: ["'self'"], manifestSrc: ["'self'"], workerSrc: ["'self'"],
         baseUri: ["'none'"], formAction: ["'none'"], frameAncestors: ["'none'"],
       },
     },

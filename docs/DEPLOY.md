@@ -187,6 +187,12 @@ the room itself never carries service charge. A room with no card held needs a m
 it. Charged bills cannot be refunded or reopened on the till: adjust the room bill instead. The
 room bill and its receipt list each charged bill, and the signature can be shown to the guest.
 
+## Till layout from a menu
+
+Back office → Till layouts → **New from a menu**. Pick the site, then upload the menu as a PDF (saved from the design file, not a scan), a Word (.docx) file or text, or paste the menu text. Press **Match to products**: each section becomes a page and each item a button, in menu order, matched by name (and price, to pick the right size) to what that site sells. Review: green rows matched, amber rows are guesses to check, red rows weren't found (search for the right product, add it as a new product, or leave it off). A till price different from the menu shows as "Price differs" — the till keeps the site's price; change it in Products if the menu is right. **Build layout** saves it as a normal layout to tidy in the editor and give to the site.
+
+The file is read in the browser; only the text reaches the server, and nothing is saved until Build layout. A photo or scanned PDF has no text: export the menu from the design file as a PDF, or paste the text.
+
 ## Alcohol and licensed hours
 
 Products marked as alcohol get the Challenge 25 prompt and the licensed-hours block. Running

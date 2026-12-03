@@ -121,3 +121,21 @@
 .bo-notes-row { margin: 4px 0; font-size: 14px; }
 .bo-hours td { padding: 4px 8px; }
 .bo-hours input[type=time] { width: 120px; }
+
+/* Till layout from a menu */
+.mi-input { display: flex; flex-direction: column; gap: 12px; max-width: 760px; }
+.mi-input textarea { width: 100%; font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
+.mi-file input { display: block; margin-top: 4px; }
+.mi-sec { border-left: 5px solid #ccc; padding: 4px 0 4px 12px; margin: 14px 0; }
+.mi-sec-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+.mi-sec-head input[type=text], .mi-sec-head input:not([type]) { width: 200px; font-weight: 600; }
+.mi-table select { max-width: 340px; }
+.mi-row.off td { opacity: .5; }
+.mi-row.guess td:nth-child(4) select { border-color: #e8a640; }
+.mi-row.missing td:nth-child(4) select { border-color: var(--danger); }
+.mi-pill { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 10px; background: #eef0f3; }
+.mi-pill.matched { background: #e3f4e8; color: #1e6b35; }
+.mi-pill.guess { background: #fdf0d9; color: #8a5a00; }
+.mi-pill.missing { background: #fbe3e1; color: #9b2c22; }
+.mi-search { display: flex; gap: 8px; margin-bottom: 8px; }
+.mi-search input { flex: 1; }
