@@ -157,8 +157,10 @@ function Editor({ id, sites, onBack, onSignedOut }: { id: number; sites: { code:
         <div className="fp-wrap">
           <div>
             <div className="ly-page-tools">
-              <label className="ly-inline">Top level<input value={p.section ?? ''} maxLength={20} list="ly-top-levels" placeholder="Food" onChange={(e) => setPageData((pg) => ({ ...pg, section: e.target.value || null }))} /></label>
-              <datalist id="ly-top-levels"><option value="Food" /><option value="Drink" /><option value="Accommodation" /><option value="Retail" /></datalist>
+              <label className="ly-inline">Top level<select value={p.section ?? ''} onChange={(e) => setPageData((pg) => ({ ...pg, section: e.target.value || null }))}>
+                <option value="">Choose…</option>
+                {[...new Set(['Food', 'Drink', 'Accommodation', 'Retail', ...(p.section ? [p.section] : [])])].map((t) => <option key={t}>{t}</option>)}
+              </select></label>
               <label className="ly-inline">Page<input value={p.name} maxLength={20} aria-label="Page name" onChange={(e) => setPageData((pg) => ({ ...pg, name: e.target.value }))} /></label>
               <span className="ly-swatches">{[null, ...COLOURS].map((c) => (
                 <button key={c ?? 'none'} className={`ly-swatch ${p.colour === c ? 'on' : ''}`} style={{ background: c ?? 'transparent' }} aria-label={c ? `Page colour ${c}` : 'No colour'}
