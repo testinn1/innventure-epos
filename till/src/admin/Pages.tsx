@@ -119,6 +119,7 @@ export function Devices({ sites, onSignedOut }: PageProps) {
       <div className="bo-head"><h1>Tills &amp; screens</h1><button className="bo-btn primary" onClick={() => setAdding(true)}>Add a till or screen</button></div>
       <p className="bo-muted">Each till, kitchen screen and print hub is set up once with a code from here. Revoke a lost or stolen one and it stops working at once.</p>
       {(list.error || act.error) && <div className="bo-error">{list.error ?? act.error}</div>}
+      {dojo.data?.connected && dojo.data.terminals.length === 0 && <div className="bo-card">Dojo is connected but lists no card machines. A Dojo test (sandbox) account has none until Dojo assigns one; on the live account, ask Dojo to enable the machines for the Terminals API.</div>}
       <table className="bo-table">
         <thead><tr><th>Site</th><th>Name</th><th>Type</th><th>Status</th><th>Receipts print on</th><th>Card machine</th><th>Training</th><th /></tr></thead>
         <tbody>{list.data?.devices.map((d) => (

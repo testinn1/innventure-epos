@@ -60,7 +60,8 @@ the `epos-api` Raw Editor yourself; do not send them by email or chat.
 
 Dojo's sandbox has test card machines whose TID ending decides the result: SIP0 approves with
 a signature, DIP0 declines, TIP0 times out (shows the "not sure if charged" screen), SIS0 is
-for refunds with a signature.
+for refunds with a signature. A new sandbox account may have no card machines assigned; if
+Tills & screens says Dojo lists none, ask Dojo (partnertech@dojo.tech) to assign test terminals.
 
 While a sandbox key is in place the till shows **TEST MODE** on the payment screen. Then, in the
 back office under **Tills & screens**, choose each till's card machine. Only machines on
