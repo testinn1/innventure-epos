@@ -9,6 +9,9 @@ import type pg from 'pg';
  * DishReference, the bill id as TransactionReference and the bill line id as
  * LineItemReference, which lets a retry see what already arrived.
  *
+ * Corrections: if a bill changes after it was sent (reopened, or refunded), its lines are
+ * deleted (DELETE /v3.0/Finance/{kind}/{id}/Breakdown/{breakdownId}) and sent again.
+ *
  * Allergens: GET /v3.0/RecipeManager/Dish?include=Allergens, matched by Info.DishReference
  * (where Innventure keeps the PLU).
  */
@@ -31,6 +34,8 @@ export interface IndiCater {
   createSale(kind: SaleKind, outletId: number, when: Date): Promise<number>;
   lineRefs(kind: SaleKind, saleId: number): Promise<Set<string>>;
   addLines(kind: SaleKind, saleId: number, lines: Breakdown[]): Promise<void>;
+  lineIds(kind: SaleKind, saleId: number): Promise<number[]>;
+  deleteLine(kind: SaleKind, saleId: number, breakdownId: number): Promise<void>;
 }
 
 export class IndiCaterError extends Error {
@@ -137,6 +142,16 @@ export function makeIndiCater(s: IndiCaterSettings): IndiCater {
     async addLines(kind, saleId, lines) {
       if (lines.length) await call('POST', `/v3.0/Finance/${kind}/${saleId}/Breakdown`, lines);
     },
+    async lineIds(kind, saleId) {
+      return list(await call('GET', `/v3.0/Finance/${kind}/${saleId}/Breakdown`)).flatMap((b) => {
+        const id = (b as { Id?: unknown }).Id;
+        return typeof id === 'number' ? [id] : [];
+      });
+    },
+    async deleteLine(kind, saleId, breakdownId) {
+      try { await call('DELETE', `/v3.0/Finance/${kind}/${saleId}/Breakdown/${breakdownId}`); }
+      catch (e) { if (!(e instanceof IndiCaterError && e.status === 404)) throw e; } // already gone
+    },
   };
 }
 
@@ -147,7 +162,7 @@ type Payload = {
   lines: { id: string; plu: number; name: string; qty: number; vat_rate_bp: number; gross_pence: number }[];
 };
 type Box = {
-  order_id: string; attempts: number; cash_sale_id: number | null; cash_lines_done: boolean;
+  order_id: string; attempts: number; resync: boolean; version: number; cash_sale_id: number | null; cash_lines_done: boolean;
   card_sale_id: number | null; card_lines_done: boolean;
 };
 
@@ -174,14 +189,14 @@ const BACKOFF_MIN = [1, 2, 5, 10, 30, 60, 120, 240, 360];
 
 export async function sendQueuedSales(pool: pg.Pool, ic: IndiCater, log?: FastifyBaseLogger, limit = 25) {
   const due = (await pool.query<Box>(
-    `select order_id, attempts, cash_sale_id, cash_lines_done, card_sale_id, card_lines_done
+    `select order_id, attempts, resync, version, cash_sale_id, cash_lines_done, card_sale_id, card_lines_done
        from indicater_outbox where status = 'pending' and next_at <= now() order by next_at limit $1`, [limit])).rows;
   let sent = 0;
   for (const b of due) {
     try {
       const p = (await pool.query<{ s: Payload }>(`select indicater_sale($1) as s`, [b.order_id])).rows[0]!.s;
-      if (!p.lines.length) {
-        await pool.query(`update indicater_outbox set status = 'skipped', last_error = 'No items on the bill' where order_id = $1`, [b.order_id]);
+      if (!p.lines.length && !b.resync) {
+        await pool.query(`update indicater_outbox set status = 'skipped', last_error = 'No items on the bill' where order_id = $1 and version = $2`, [b.order_id, b.version]);
         continue;
       }
       if (!p.outlet) {
@@ -194,6 +209,15 @@ export async function sendQueuedSales(pool: pg.Pool, ic: IndiCater, log?: Fastif
         ['CashSale', parts.cash, 'cash_sale_id', 'cash_lines_done'],
         ['CashlessSale', parts.card, 'card_sale_id', 'card_lines_done'],
       ] as const) {
+        if (b.resync) {
+          // The bill changed after it was sent: replace its lines in IndiCater.
+          const saleId = b[idCol];
+          if (saleId) {
+            for (const id of await ic.lineIds(kind, saleId)) await ic.deleteLine(kind, saleId, id);
+            await ic.addLines(kind, saleId, lines);
+            continue;
+          }
+        }
         if (!lines.length || b[doneCol]) continue;
         let saleId = b[idCol];
         if (!saleId) {
@@ -204,10 +228,11 @@ export async function sendQueuedSales(pool: pg.Pool, ic: IndiCater, log?: Fastif
         }
         const already = b.attempts > 0 ? await ic.lineRefs(kind, saleId) : new Set<string>();
         await ic.addLines(kind, saleId, lines.filter((l) => !already.has(l.LineItemReference)));
-        await pool.query(`update indicater_outbox set ${doneCol} = true where order_id = $1`, [b.order_id]);
+        await pool.query(`update indicater_outbox set ${doneCol} = true where order_id = $1 and version = $2`, [b.order_id, b.version]);
         b[doneCol] = true;
       }
-      await pool.query(`update indicater_outbox set status = 'sent', sent_at = now(), last_error = null where order_id = $1`, [b.order_id]);
+      // Only if the bill has not changed again meanwhile; otherwise the next round sends it again.
+      await pool.query(`update indicater_outbox set status = 'sent', resync = false, sent_at = now(), last_error = null where order_id = $1 and version = $2`, [b.order_id, b.version]);
       sent++;
     } catch (err) {
       const msg = (err instanceof Error ? err.message : String(err)).slice(0, 300);
@@ -215,8 +240,8 @@ export async function sendQueuedSales(pool: pg.Pool, ic: IndiCater, log?: Fastif
       await pool.query(
         `update indicater_outbox set attempts = $2, last_error = $3,
                 status = case when $2 >= 20 then 'failed' else 'pending' end,
-                next_at = now() + make_interval(mins => $4) where order_id = $1`,
-        [b.order_id, n, msg, BACKOFF_MIN[Math.min(n - 1, BACKOFF_MIN.length - 1)]]);
+                next_at = now() + make_interval(mins => $4) where order_id = $1 and version = $5`,
+        [b.order_id, n, msg, BACKOFF_MIN[Math.min(n - 1, BACKOFF_MIN.length - 1)], b.version]);
       log?.warn({ order: b.order_id, err: msg }, 'IndiCater sale not sent');
       if (err instanceof IndiCaterError && (err.status === undefined || err.status === 401)) break; // down or bad login: stop this round
     }

@@ -2,12 +2,15 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { makeWorkforce, sendClockEvents } from '../src/integrations/workforce.js';
+import { makeWorkforce, sendClockEvents, sendDemand } from '../src/integrations/workforce.js';
 import { device, fakeDojo, getApp, key, owner, pool, staff } from './helpers.js';
 
 const SITE = 'DARRYS';
 const TOKEN = 'wf-token-0123456789abcdefghij';
 const clockins: Record<string, unknown>[] = [];
+const streams: { id: number; name: string; data_interval: number; default_stat_type: string }[] = [];
+const joins: { id: number; data_stream_id: number; data_streamable_id: number; data_streamable_type: string }[] = [];
+const statPosts: { datastream_id: number; time: number; stat: number; type: string }[][] = [];
 const state = { down: false };
 let url = '';
 const server = createServer((req, res) => {
@@ -19,6 +22,20 @@ const server = createServer((req, res) => {
     if (state.down) return send(503);
     if (req.url === '/api/v2/users') return send(200, [{ id: 501, name: 'Jo Bloggs', employee_id: 'E1', active: true }, { id: 502, name: 'Sam Smith', active: true }, { id: 503, name: 'Old Hand', active: false }]);
     if (req.url === '/api/v2/departments') return send(200, [{ id: 71, location_id: 9, name: "D'Arrys Kitchen" }]);
+    if (req.url === '/api/v2/locations') return send(200, [{ id: 9, name: "D'Arrys" }, { id: 10, name: 'Rusty Gun' }]);
+    if (req.url === '/api/v2/datastreams' && req.method === 'POST') {
+      const b = JSON.parse(body);
+      let st = streams.find((x) => x.name === b.name); // same name: the same stream back
+      if (!st) { st = { id: 300 + streams.length, ...b }; streams.push(st!); }
+      return send(200, st);
+    }
+    if (req.url === '/api/v2/datastreamjoins' && req.method === 'GET') return send(200, joins);
+    if (req.url === '/api/v2/datastreamjoins' && req.method === 'POST') { const j = { id: 700 + joins.length, ...JSON.parse(body) }; joins.push(j); return send(200, j); }
+    if (req.url?.startsWith('/api/v2/datastreamjoins/') && req.method === 'PUT') {
+      const j = joins.find((x) => x.id === Number(req.url!.split('/').pop())); if (!j) return send(404);
+      Object.assign(j, JSON.parse(body)); return send(200, j);
+    }
+    if (req.url === '/api/v2/storestats/for_datastream' && req.method === 'POST') { statPosts.push(JSON.parse(body).stats); return send(200, []); }
     if (req.url === '/api/v2/clockins' && req.method === 'POST') { const b = JSON.parse(body); clockins.push(b); return send(201, { id: 9000 + clockins.length, ...b }); }
     return send(404);
   });
@@ -111,3 +128,60 @@ describe('sending to Workforce', () => {
     await expect(makeWorkforce({ baseUrl: url, token: 'wrong-token-0123456789abc' }).users()).rejects.toThrow(/refused the API token/);
   });
 });
+
+describe('demand data for scheduling', () => {
+  const FISH = 237713; const COKE = 221413;
+  it('makes four streams per site on its location, and sends 15-minute sales, covers, plates and glasses', async () => {
+    await owner.query(`update site set workforce_location_id = 9 where code = $1`, [SITE]);
+    const dev = await device(SITE);
+    const person = await staff(SITE, 'team');
+    const a = await getApp();
+    const session = (await a.inject({ method: 'POST', url: '/v1/auth/pin', headers: { 'x-device-token': dev.token }, payload: { pin: person.pin } })).json().session;
+    const call = (url: string, payload?: object) => a.inject({ method: payload ? 'POST' : 'GET', url, headers: { 'x-device-token': dev.token, authorization: `Bearer ${session}` }, ...(payload ? { payload } : {}) });
+    const o = (await call('/v1/orders', { orderType: 'table', tableLabel: `W${key().slice(0, 6)}`, covers: 3 })).json();
+    await call(`/v1/orders/${o.id}/lines`, { idempotencyKey: key(), plu: FISH, qty: 2 });
+    const withCoke = (await call(`/v1/orders/${o.id}/lines`, { idempotencyKey: key(), plu: COKE, qty: 3 })).json();
+    const voided = withCoke.lines.find((l: { plu: number }) => l.plu === COKE);
+    const sup = await staff(SITE, 'supervisor');
+    expect((await call(`/v1/orders/${o.id}/lines`, { idempotencyKey: key(), plu: COKE, qty: 1 })).statusCode).toBe(200);
+    await call(`/v1/orders/${o.id}/lines/${voided.id}/void`, { reason: 'Wrong drink', approverPin: sup.pin });
+
+    const sent = await sendDemand(pool, wf());
+    expect(sent).toBeGreaterThanOrEqual(1);
+    const mine = streams.filter((x) => x.name.startsWith("EPOS D'Arrys"));
+    expect(mine.map((x) => [x.default_stat_type, x.data_interval])).toEqual([['sales', 900], ['covers', 900], ['plates', 900], ['glasses', 900]]);
+    expect(joins.filter((j) => mine.some((m) => m.id === j.data_stream_id)).map((j) => [j.data_streamable_type, j.data_streamable_id])).toEqual(Array(4).fill(['Location', 9]));
+
+    const added = (await owner.query(`select extract(epoch from date_bin('15 minutes', min(added_at), '2000-01-01')) as t from order_line where order_id = $1`, [o.id])).rows[0].t;
+    const today = statPosts.find((p) => p.some((x) => x.time === Number(added)))!;
+    const at = (type: string) => today.filter((x) => x.time === Number(added) && x.type === type).reduce((n, x) => n + x.stat, 0);
+    expect(at('plates')).toBe(2);
+    expect(at('glasses')).toBe(1); // the voided three are left out
+    expect(at('covers')).toBe(3);
+    const items = (await call(`/v1/orders/${o.id}`)).json();
+    expect(at('sales')).toBeCloseTo(Math.round((items.items_pence * 100) / 120) / 100, 1); // ex VAT at 20%
+    // A whole day of quarter hours for each stream, zeros included, so it replaces what was there.
+    expect(today.filter((x) => x.datastream_id === mine[0]!.id).length).toBeGreaterThanOrEqual(92);
+
+    // Nothing changed: nothing sent again. A change: that day goes again.
+    const n = statPosts.length;
+    await sendDemand(pool, wf());
+    expect(statPosts.length).toBe(n);
+    await call(`/v1/orders/${o.id}/lines`, { idempotencyKey: key(), plu: COKE, qty: 1 });
+    await sendDemand(pool, wf());
+    expect(statPosts.length).toBe(n + 1);
+  });
+
+  it('sends history when asked, a fortnight at a time, and moves the streams if the location changes', async () => {
+    await owner.query(`insert into workforce_demand_day (site_id, day) select id, d::date from site, generate_series(current_date - 30, current_date - 2, interval '1 day') d where code = $1 on conflict (site_id, day) do update set hash = null`, [SITE]);
+    const before = statPosts.length;
+    await sendDemand(pool, wf());
+    expect(statPosts.length - before).toBe(14);
+    await owner.query(`update site set workforce_location_id = 10 where code = $1`, [SITE]);
+    await sendDemand(pool, wf());
+    const mine = streams.filter((x) => x.name.startsWith("EPOS D'Arrys")).map((x) => x.id);
+    expect(joins.filter((j) => mine.includes(j.data_stream_id)).map((j) => j.data_streamable_id)).toEqual([10, 10, 10, 10]);
+    expect(streams.filter((x) => x.name.startsWith("EPOS D'Arrys"))).toHaveLength(4);
+  });
+});
+

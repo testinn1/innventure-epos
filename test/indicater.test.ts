@@ -32,6 +32,54 @@ const box = async (id: string) => (await owner.query(`select * from indicater_ou
 const salesFor = (order: string) => [...ic.sales.values()].filter((s) => s.lines.some((l) => l.TransactionReference === order));
 
 describe('IndiCater sales', () => {
+  it('corrects a sent bill in IndiCater when it is reopened and closed again', async () => {
+    const t = await till(SITE, 'manager');
+    const id = await bill(t, [[FISH, 1]], 'cash');
+    await sendQueuedSales(pool, ic.client);
+    expect((await t.call('POST', `/v1/orders/${id}/reopen`, { reason: 'Forgot the drink' })).json().status).toBe('open');
+    expect((await box(id)).status).toBe('held');
+    await sendQueuedSales(pool, ic.client);
+    expect(salesFor(id)[0]!.lines).toHaveLength(1); // nothing changes while it is open
+    const o = (await t.call('POST', `/v1/orders/${id}/lines`, { idempotencyKey: key(), plu: COKE, qty: 1 })).json();
+    const left = o.due_pence - o.paid_pence;
+    await t.call('POST', `/v1/orders/${id}/payments`, { idempotencyKey: key(), tender: 'cash', amountPence: left, tenderedPence: left });
+    await t.call('POST', `/v1/orders/${id}/close`);
+    expect(await box(id)).toMatchObject({ status: 'pending', resync: true });
+    await sendQueuedSales(pool, ic.client);
+    expect(await box(id)).toMatchObject({ status: 'sent', resync: false });
+    const s = salesFor(id);
+    expect(s).toHaveLength(1); // the same sale, lines replaced
+    expect(s[0]!.lines.map((l) => l.DishReference).sort()).toEqual([String(COKE), String(FISH)].sort());
+  });
+
+  it('lowers the money in IndiCater after a refund, keeping the quantities', async () => {
+    const t = await till(SITE, 'manager');
+    const id = await bill(t, [[COKE, 2]], 'cash');
+    await sendQueuedSales(pool, ic.client);
+    const pay = (await t.call('GET', `/v1/orders/${id}`)).json().payments[0];
+    await t.call('POST', `/v1/orders/${id}/refunds`, { idempotencyKey: key(), paymentId: pay.id, amountPence: pay.amount_pence / 2, reason: 'One was flat' });
+    expect((await box(id)).resync).toBe(true);
+    await sendQueuedSales(pool, ic.client);
+    const line = salesFor(id)[0]!.lines[0]!;
+    expect(line.Quantity).toBe(2);
+    expect(Math.round(((line.TotalNet as number) + (line.TotalVat as number)) * 100)).toBe(pay.amount_pence / 2);
+  });
+
+  it('sends again if the bill changes while it is being sent', async () => {
+    const t = await till(SITE, 'manager');
+    const id = await bill(t, [[COKE, 1]], 'cash');
+    // A refund (or reopen) lands while the lines are on their way.
+    const racing = { ...ic.client, addLines: async (...a: Parameters<typeof ic.client.addLines>) => {
+      await ic.client.addLines(...a);
+      await owner.query(`update indicater_outbox set version = version + 1, resync = true where order_id = $1`, [id]);
+    } };
+    await sendQueuedSales(pool, racing);
+    expect((await box(id)).status).toBe('pending'); // not marked sent: it goes again
+    await sendQueuedSales(pool, ic.client);
+    expect(await box(id)).toMatchObject({ status: 'sent', resync: false });
+    expect(salesFor(id)[0]!.lines).toHaveLength(1);
+  });
+
   it('queues every closed bill and sends it once, with the PLU on each line', async () => {
     const t = await till(SITE);
     const id = await bill(t, [[FISH, 1], [COKE, 2]], 'cash');

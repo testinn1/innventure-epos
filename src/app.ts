@@ -15,7 +15,7 @@ import type { Dojo } from './payments/dojo.js';
 import { makeIndiCater, sendQueuedSales, syncAllergens, type IndiCater } from './integrations/indicater.js';
 import { authRoutes } from './routes/auth.js';
 import { clockRoutes } from './routes/clock.js';
-import { makeWorkforce, sendClockEvents, type Workforce } from './integrations/workforce.js';
+import { makeWorkforce, sendClockEvents, sendDemand, type Workforce } from './integrations/workforce.js';
 import { adminRoutes } from './routes/admin.js';
 import { hubRoutes } from './routes/hub.js';
 import { kitchenRoutes } from './routes/kitchen.js';
@@ -123,10 +123,14 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo |
   }
   if (workforce && cfg.INDICATER_SYNC_SECONDS > 0) {
     let busy = false;
+    let lastDemand = 0; // 15-minute demand figures go every 5 minutes
     const timer = setInterval(() => {
       if (busy) return;
       busy = true;
-      sendClockEvents(pool, workforce, app.log).catch((e) => app.log.warn(e, 'Workforce sync')).finally(() => { busy = false; });
+      const demandDue = Date.now() - lastDemand > 300_000;
+      sendClockEvents(pool, workforce, app.log)
+        .then(async () => { if (demandDue) { lastDemand = Date.now(); await sendDemand(pool, workforce, app.log); } })
+        .catch((e) => app.log.warn({ err: e instanceof Error ? e.message : String(e) }, 'Workforce sync')).finally(() => { busy = false; });
     }, 30_000);
     timer.unref();
     app.addHook('onClose', async () => clearInterval(timer));

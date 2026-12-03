@@ -58,6 +58,10 @@ Deploying on Railway: [docs/DEPLOY.md](docs/DEPLOY.md)
   sold-out items and counts; Challenge 25, licensed hours with manager override and a
   refusals register; takeaway VAT per product; email receipts; training mode per till;
   one Functions screen for all of it
+- IndiCater corrections: a bill reopened or refunded after it went to IndiCater has its sale
+  there rewritten to match (refunds lower the money; quantities stay)
+- Workforce demand data: 15-minute sales (ex VAT), covers, plates and glasses per site sent
+  as data streams for scheduling, with history on request
 - Leat: find a guest by card, app QR code or email (only a masked email is kept); points
   sent once the bill is paid and adjusted on refunds; rewards and vouchers give only the
   "Leat only" discounts linked to them, with free items capped by value; gift card and

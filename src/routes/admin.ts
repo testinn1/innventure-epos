@@ -1,4 +1,4 @@
-import { sendClockEvents, type Workforce } from '../integrations/workforce.js';
+import { sendClockEvents, sendDemand, type Workforce } from '../integrations/workforce.js';
 import { sendQueuedSales, syncAllergens, type IndiCater } from '../integrations/indicater.js';
 import type { Dojo } from '../payments/dojo.js';
 import type { Leat } from '../integrations/leat.js';
@@ -455,10 +455,19 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
   app.get('/v1/admin/workforce', async (req) => asAdmin(req, async (c) => {
     let users: { id: number; name: string; employeeId: string | null; active: boolean }[] = [];
     let teams: { id: number; name: string; locationId: number | null }[] = [];
+    let locations: { id: number; name: string }[] = [];
     let error: string | null = null;
-    if (workforce) { try { [users, teams] = await Promise.all([workforce.users(), workforce.teams()]); } catch (e) { error = e instanceof Error ? e.message : String(e); } }
+    if (workforce) { try { [users, teams, locations] = await Promise.all([workforce.users(), workforce.teams(), workforce.locations()]); } catch (e) { error = e instanceof Error ? e.message : String(e); } }
     return {
-      connected: !!workforce, error, users: users.filter((u) => u.active), teams,
+      connected: !!workforce, error, users: users.filter((u) => u.active), teams, locations,
+      demand: (await c.query(
+        `select s.code, s.name, s.workforce_location_id,
+                (select count(*)::int from workforce_stream w where w.site_id = s.id) as streams,
+                (select count(*)::int from workforce_demand_day d where d.site_id = s.id and d.hash is not null) as days_sent,
+                (select count(*)::int from workforce_demand_day d where d.site_id = s.id and d.hash is null) as days_waiting,
+                (select max(sent_at) from workforce_demand_day d where d.site_id = s.id) as last_sent,
+                (select last_error from workforce_demand_day d where d.site_id = s.id and last_error is not null order by day desc limit 1) as last_error
+           from site s order by s.name`)).rows,
       staff: (await c.query(
         `select st.id, st.display_name, st.workforce_user_id,
                 coalesce(string_agg(s.code, ', ' order by s.code), '') as sites
@@ -517,6 +526,34 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
       if (!r.rowCount) throw new HttpError(404, 'not_found', 'Site not found');
       return { ok: true };
     });
+  });
+
+  // Demand data for scheduling: which Workforce location each site is.
+  app.post('/v1/admin/workforce/sites/:code/location', async (req) => {
+    const code = SiteCode.parse((req.params as { code: string }).code);
+    const b = z.object({ locationId: z.number().int().positive().nullable() }).strict().parse(req.body);
+    return asAdmin(req, async (c) => {
+      const r = await c.query(`update site set workforce_location_id = $2 where code = $1`, [code, b.locationId]);
+      if (!r.rowCount) throw new HttpError(404, 'not_found', 'Site not found');
+      return { ok: true };
+    });
+  });
+
+  // Sends past days too (up to 26 weeks), so Workforce has history to forecast from.
+  app.post('/v1/admin/workforce/demand/backfill', async (req) => {
+    const b = z.object({ days: z.number().int().min(1).max(182) }).strict().parse(req.body);
+    const n = await asAdmin(req, async (c) => (await c.query(
+      `insert into workforce_demand_day (site_id, day)
+       select s.id, d::date from site s, generate_series((now() at time zone 'Europe/London')::date - $1, (now() at time zone 'Europe/London')::date - 2, interval '1 day') d
+        where s.workforce_location_id is not null
+       on conflict (site_id, day) do update set hash = null`, [b.days])).rowCount ?? 0);
+    return { queued: n };
+  });
+
+  app.post('/v1/admin/workforce/demand/send', async (req) => {
+    await asAdmin(req, async () => null);
+    if (!workforce) throw new HttpError(503, 'not_configured', 'Workforce is not connected yet');
+    return { sent: await sendDemand(pool, workforce, req.log) };
   });
 
   app.post('/v1/admin/workforce/retry', async (req) => {

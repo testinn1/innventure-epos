@@ -26,7 +26,7 @@ export function Integrations({ onSignedOut }: PageProps) {
           <button className="bo-btn primary" disabled={act.busy || !d?.connected} onClick={() => act.run(async () => { await adminCall('POST', '/indicater/retry'); st.reload(); })}>Send waiting sales now</button>
         </span>
       </div>
-      <p className="bo-muted">Every closed bill is sent to IndiCater as sales (cash or card), one line per item with its PLU, within a minute. Allergens come back hourly from each dish's Dish Reference (the PLU) and show on the tills.</p>
+      <p className="bo-muted">Every closed bill is sent to IndiCater as sales (cash or card), one line per item with its PLU, within a minute. If a bill is reopened or refunded afterwards, its sale in IndiCater is corrected to match. Allergens come back hourly from each dish's Dish Reference (the PLU) and show on the tills.</p>
       {(st.error || act.error) && <div className="bo-error">{st.error ?? act.error}</div>}
       {d && !d.connected && <div className="bo-card">IndiCater is not connected yet. Add <code>INDICATER_USERNAME</code>, <code>INDICATER_PASSWORD</code> and <code>INDICATER_COMPANY_ID</code> to the epos-api service in Railway (an IndiCater user just for the tills is best).</div>}
       {d?.error && <div className="bo-error">IndiCater: {d.error}</div>}

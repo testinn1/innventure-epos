@@ -235,7 +235,7 @@ describe('reopening a closed bill', () => {
     expect((await owner.query(`select status from indicater_outbox where order_id = $1`, [o.id])).rows[0].status).toBe('pending');
   });
 
-  it('not once it has a refund, has gone to IndiCater, or is on a Z read', async () => {
+  it('not once it has a refund or is on a Z read (a bill sent to IndiCater is corrected there instead)', async () => {
     const m = await till('FOREST', 'manager');
     const bill = async () => {
       const o = await open(m);
@@ -250,7 +250,10 @@ describe('reopening a closed bill', () => {
 
     const sent = await bill();
     await owner.query(`update indicater_outbox set status = 'sent', sent_at = now() where order_id = $1`, [sent.id]);
-    expect((await m.call('POST', `/v1/orders/${sent.id}/reopen`, { reason: 'Test' })).json().message).toMatch(/IndiCater/);
+    await owner.query(`update indicater_outbox set cash_sale_id = 999 where order_id = $1`, [sent.id]);
+    expect((await m.call('POST', `/v1/orders/${sent.id}/reopen`, { reason: 'Test' })).json().status).toBe('open');
+    expect((await owner.query(`select status from indicater_outbox where order_id = $1`, [sent.id])).rows[0].status).toBe('held');
+    await m.call('POST', `/v1/orders/${sent.id}/close`);
 
     const zed = await bill();
     const x = (await m.call('GET', '/v1/reports/x')).json();

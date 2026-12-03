@@ -90,13 +90,24 @@ in the Raw Editor):
 
 | Variable | Value |
 |---|---|
-| `WORKFORCE_TOKEN` | A Workforce API token with the `user`, `device` and `department` scopes (mark sealed) |
+| `WORKFORCE_TOKEN` | A Workforce API token with the `user`, `device`, `department` and `datastream` scopes (mark sealed) |
 | `WORKFORCE_URL` | Leave unset (defaults to `https://my.workforce.com`) |
 
 Then in the back office under **Workforce clocking**, press **Link by name** (links till staff
 to Workforce people with exactly the same name), pick anyone left from the list, and choose
 each site's team. Clock-ins made before someone is linked wait and go as soon as they are.
 The time sent is the server's time, never the till's.
+
+### Demand data for scheduling
+
+On the same page, under **Demand data for scheduling**, choose each site's Workforce
+location. The server then makes four data streams per site ("EPOS <site>: Sales (£ ex VAT)",
+"Covers", "Plates", "Glasses", 15-minute intervals), joins them to that location, and every
+5 minutes sends today's and yesterday's figures. A whole day goes at a time, replacing what
+Workforce had, so late changes correct themselves. **Queue history** sends past weeks so
+Workforce has something to forecast from. In Workforce, set the rostering ratios on each
+stream (e.g. covers per server, plates per chef) under the location's data stream settings.
+Only the "sales" type shows on Workforce's weekly planner.
 
 ## Email receipts
 

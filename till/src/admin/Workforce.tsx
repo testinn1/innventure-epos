@@ -10,6 +10,8 @@ interface State {
   sites: { code: string; name: string; workforce_team_id: number | null }[];
   counts: { status: string; n: number }[];
   problems: { id: string; staff: string; site: string; kind: string; at: string; status: string; attempts: number; last_error: string }[];
+  locations: { id: number; name: string }[];
+  demand: { code: string; name: string; workforce_location_id: number | null; streams: number; days_sent: number; days_waiting: number; last_sent: string | null; last_error: string | null }[];
 }
 const KIND: Record<string, string> = { start: 'In', break_start: 'Break', break_finish: 'Back', finish: 'Out' };
 
@@ -81,6 +83,27 @@ export function WorkforcePage({ onSignedOut }: PageProps) {
         ))}</tbody>
       </table>
 
+      <h2>Demand data for scheduling</h2>
+      <p className="bo-muted">Every 5 minutes each linked site sends Workforce four 15-minute figures: <b>sales</b> (£ ex VAT, after discounts, when each item was rung in), <b>covers</b> (table bills, when opened), <b>plates</b> (food items) and <b>glasses</b> (drinks items). Training bills and voids are left out. They appear in Workforce as data streams named "EPOS &lt;site&gt;: …" on the site's location, ready for rostering ratios and forecasts. The token needs the <b>datastream</b> scope too.</p>
+      <Backfill busy={act.busy} disabled={!d?.connected} onRun={(days) => act.run(async () => {
+        const r = await adminCall<{ queued: number }>('POST', '/workforce/demand/backfill', { days });
+        setNote(`${r.queued} past site-days queued. They go a fortnight at a time, every 5 minutes.`); st.reload();
+      })} onSend={() => act.run(async () => { const r = await adminCall<{ sent: number }>('POST', '/workforce/demand/send'); setNote(`Sent ${r.sent} site-days.`); st.reload(); })} />
+      <table className="bo-table">
+        <thead><tr><th>Site</th><th>Workforce location</th><th className="num">Days sent</th><th className="num">Waiting</th><th>Last sent</th><th>Problem</th></tr></thead>
+        <tbody>{d?.demand.map((s) => (
+          <tr key={s.code}><td>{s.name}</td><td>
+            <select value={s.workforce_location_id ?? ''} disabled={act.busy || !d.connected} onChange={(e) => act.run(async () => {
+              await adminCall('POST', `/workforce/sites/${s.code}/location`, { locationId: e.target.value ? Number(e.target.value) : null }); st.reload();
+            })}>
+              <option value="">Not sent</option>
+              {s.workforce_location_id && !d.locations.some((l) => l.id === s.workforce_location_id) && <option value={s.workforce_location_id}>Location {s.workforce_location_id}</option>}
+              {d.locations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+            </select>
+          </td><td className="num">{s.days_sent}</td><td className="num">{s.days_waiting}</td><td>{when(s.last_sent)}</td><td className="bo-bad">{s.last_error ?? ''}</td></tr>
+        ))}</tbody>
+      </table>
+
       {d && d.problems.length > 0 && <>
         <h2>Waiting or failed</h2>
         <table className="bo-table">
@@ -92,5 +115,16 @@ export function WorkforcePage({ onSignedOut }: PageProps) {
         </table>
       </>}
     </section>
+  );
+}
+
+function Backfill({ busy, disabled, onRun, onSend }: { busy: boolean; disabled: boolean; onRun: (days: number) => void; onSend: () => void }) {
+  const [weeks, setWeeks] = useState('8');
+  return (
+    <div className="bo-row-actions">
+      <label>Send history for the last <input type="number" min={1} max={26} value={weeks} onChange={(e) => setWeeks(e.target.value)} style={{ width: 60 }} /> weeks</label>
+      <button className="bo-btn" disabled={busy || disabled || !(Number(weeks) >= 1 && Number(weeks) <= 26)} onClick={() => onRun(Number(weeks) * 7)}>Queue history</button>
+      <button className="bo-btn primary" disabled={busy || disabled} onClick={onSend}>Send now</button>
+    </div>
   );
 }

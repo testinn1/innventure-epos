@@ -430,7 +430,7 @@ export function ReopenBill({ me, error, onReopen, onCancel }: { me: Me; error: s
     <div className="overlay">
       <div className="dialog">
         <div className="pin-title">Reopen this bill?</div>
-        <div className="pin-hint">Only bills since the last Z read, with no refunds, that have not gone to IndiCater yet. Recorded in the journal.</div>
+        <div className="pin-hint">Only bills since the last Z read, with no refunds. If the bill has gone to IndiCater, it is corrected there when you close it again. Recorded in the journal.</div>
         {error && <div className="pin-error" role="alert">{error}</div>}
         <div className="reasons">
           {REOPEN_REASONS.map((r) => <button key={r} className="btn wide" onClick={() => (manager ? onReopen(r) : setReason(r))}>{r}</button>)}

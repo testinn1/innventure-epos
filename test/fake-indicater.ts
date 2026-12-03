@@ -6,7 +6,7 @@ import { makeIndiCater } from '../src/integrations/indicater.js';
 export async function startFakeIndiCater() {
   const TOKEN = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJlcG9zIn0.c2lnbmF0dXJlLWZha2U';
   const sales = new Map<number, { kind: string; outlet: number; date: string; lines: Record<string, unknown>[] }>();
-  const state = { seq: 100, failNextLines: false, down: false, logins: 0 };
+  const state = { seq: 100, lineSeq: 1000, deletes: 0, failNextLines: false, down: false, logins: 0 };
   const dishes = [
     { Id: 11, Info: { Id: 11, Name: 'Tempura Fish & Chips', DishReference: '237713' }, Allergens: { Contains: ['Fish', 'Gluten'], MayContain: ['Mustard'], DoesNotContain: [], MissingAllergens: [], SuitableForVegetarians: false, SuitableForVegans: false } },
     { Id: 12, Info: { Id: 12, Name: 'Mushy Peas', DishReference: '395113' }, Allergens: { Contains: [], MayContain: [], DoesNotContain: ['Fish'], MissingAllergens: ['Celery'], SuitableForVegetarians: true, SuitableForVegans: true } },
@@ -36,9 +36,15 @@ export async function startFakeIndiCater() {
         }
         const sale = sales.get(Number(p[3]));
         if (!sale) return send(404);
-        if (p[4] === 'Breakdown' && req.method === 'GET') return send(200, sale.lines.map((l, i) => ({ Id: i, EposMetaData: { LineItemReference: l.LineItemReference } })));
+        if (p[4] === 'Breakdown' && req.method === 'GET') return send(200, sale.lines.map((l) => ({ Id: l.Id, EposMetaData: { LineItemReference: l.LineItemReference } })));
+        if (p[4] === 'Breakdown' && req.method === 'DELETE' && p[5]) {
+          const i = sale.lines.findIndex((l) => l.Id === Number(p[5]));
+          if (i < 0) return send(404);
+          sale.lines.splice(i, 1); state.deletes++;
+          return send(204);
+        }
         if (p[4] === 'Breakdown' && req.method === 'POST') {
-          sale.lines.push(...JSON.parse(body));
+          sale.lines.push(...(JSON.parse(body) as Record<string, unknown>[]).map((l) => ({ ...l, Id: ++state.lineSeq })));
           if (state.failNextLines) { state.failNextLines = false; return send(500); } // arrived, but the reply was lost
           return send(201, []);
         }
