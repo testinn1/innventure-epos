@@ -33,6 +33,7 @@ export interface Line {
   seat?: number | null; split_paid_at?: string | null; modifiers?: { id: number; group: string; name: string; price: number }[];
 }
 export interface Payment { id: string; tender: 'cash' | 'card' | 'giftcard' | 'prepaid' | 'elsewhere'; paid_via?: string | null; provider_ref?: string | null; amount_pence: number; change_pence: number; gratuity_pence?: number; refunded_pence?: number; taken_at?: string }
+export interface GiveBackResult { order: Order; givenBack: { tender: string; amountPence: number }[]; notice?: string }
 export interface Refund { id: string; payment_id: string; tender: 'cash' | 'card' | 'giftcard' | 'prepaid'; amount_pence: number; reason: string; status: 'pending' | 'done' | 'failed'; detail: string | null; created_at: string }
 export interface DiscountRule { id: number; name: string; kind: 'percent' | 'amount' | 'comp'; scope: 'line' | 'bill'; percent_bp: number | null; open: boolean; max_bp: number | null; max_pence: number | null; min_role: 'team' | 'supervisor' | 'manager'; needs_note: boolean }
 export interface CashPosition { standard_float_pence?: number; in_drawer_pence: number; float_pence: number; cash_sales_pence: number; lifts_pence: number; paid_outs_pence: number; movements: { id: string; kind: 'float' | 'lift' | 'paid_out'; amount_pence: number; reason: string | null; at: string; by_name: string; approved_name: string | null }[] }
@@ -190,6 +191,10 @@ export const api = {
     const idempotencyKey = crypto.randomUUID();
     return retrying(() => call<Order & { scanned: { name: string; grams: number | null; duplicate: boolean } }>('POST', `/v1/orders/${orderId}/scan`, { idempotencyKey, code }));
   },
+  voidAndGiveBack: (orderId: string, lineId: string, p: { idempotencyKey: string; reason: string; paymentId?: string; approverPin?: string }) =>
+    retrying(() => call<GiveBackResult>('POST', `/v1/orders/${orderId}/lines/${lineId}/void-and-give-back`, p)),
+  giveBack: (orderId: string, p: { idempotencyKey: string; paymentId?: string; approverPin?: string }) =>
+    retrying(() => call<GiveBackResult>('POST', `/v1/orders/${orderId}/give-back`, p)),
   voidLine: (orderId: string, lineId: string, reason: string, approverPin?: string) =>
     call<Order>('POST', `/v1/orders/${orderId}/lines/${lineId}/void`, { reason, ...(approverPin ? { approverPin } : {}) }),
   pay: (orderId: string, p: { tender: 'cash'; amountPence: number; tenderedPence?: number }) => {

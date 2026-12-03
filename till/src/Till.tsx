@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  api, canApprove, COURSES, courseLabel, money, notesFor, PAID_VIA, printWarning, tableName,
+  api, canApprove, COURSES, courseLabel, money, notesFor, PAID_VIA, printWarning, tableName, tenderName,
   type PrinterStatus, type ItemLimit, type Menu, type ModifierGroup,
-  type Course, type FoodCourse, type Line, type Me, type MenuItem, type Order, type OrderSummary,
+  type Course, type FoodCourse, type GiveBackResult, type Line, type Me, type MenuItem, type Order, type OrderSummary,
 } from './api';
 import { PinPad } from './PinPad';
 import { Reports } from './Reports';
@@ -25,6 +25,7 @@ import { AddHold, ChargeToRoom, CheckIn, HoldTag, HoldWait, ReleaseHold, RoomCha
 type Modal =
   | { kind: 'new' }
   | { kind: 'void'; line: Line }
+  | { kind: 'giveback' }
   | { kind: 'line'; line: Line }
   | { kind: 'service' }
   | { kind: 'away' }
@@ -161,6 +162,14 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
     setBusy(true);
     setModalError(null);
     try { await fn(); } catch (e) { setModalError(e instanceof Error ? e.message : 'Something went wrong'); } finally { setBusy(false); }
+  };
+
+  // After money is given back: say where it went, or that the card refund failed.
+  const afterGiveBack = (r: GiveBackResult) => {
+    if (r.notice) { setToast(r.notice); return; }
+    const cash = r.givenBack.filter((g) => g.tender === 'cash').reduce((a, g) => a + g.amountPence, 0);
+    const other = r.givenBack.filter((g) => g.tender !== 'cash');
+    setToastOk([cash ? `Give the customer ${money(cash)} cash from the drawer` : '', ...other.map((g) => `${money(g.amountPence)} back to the ${tenderName(g.tender).toLowerCase()}`)].filter(Boolean).join('. '));
   };
 
   // After any payment: close the bill if it is fully paid, otherwise go back to it.
@@ -347,7 +356,12 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
           {order && (order.discount_pence ?? 0) > 0 && <div className="row muted"><span>Discounts</span><span>−{money(order.discount_pence!)}</span></div>}
           <div className="row"><span>Total</span><span>{money(order?.due_pence ?? 0)}</span></div>
           {order && order.paid_pence > 0 && <div className="row muted"><span>Paid</span><span>{money(order.paid_pence)}</span></div>}
-          <div className="row big"><span>To pay</span><span>{money(remaining)}</span></div>
+          <div className="row big"><span>To pay</span><span>{money(Math.max(0, remaining))}</span></div>
+          {order && order.status === 'open' && remaining < 0 && (
+            <button className="overpaid" onClick={() => setModal({ kind: 'giveback' })}>
+              <b>Overpaid by {money(-remaining)}</b><span>Give it back to the customer before the bill can close · tap here</span>
+            </button>
+          )}
         </div>
         <div className="actions">
           {order && unsent > 0 ? (
@@ -426,7 +440,13 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
       )}
 
       {modal?.kind === 'void' && order && <VoidLine me={me} line={modal.line} order={order} error={modalError} onCancel={() => setModal(null)}
-        onVoid={(reason, pin) => runInModal(async () => { setOrder(await api.voidLine(order.id, modal.line.id, reason, pin)); setModal(null); refreshOrders(); })} />}
+        onVoid={(reason, pin) => runInModal(async () => { setOrder(await api.voidLine(order.id, modal.line.id, reason, pin)); setModal(null); refreshOrders(); })}
+        onVoidAndGiveBack={(p) => runInModal(async () => {
+          const r = await api.voidAndGiveBack(order.id, modal.line.id, p);
+          setOrder(r.order); setModal(null); refreshOrders(); afterGiveBack(r);
+        })} />}
+      {modal?.kind === 'giveback' && order && <GiveBackDialog me={me} order={order} error={modalError} onCancel={() => setModal(null)}
+        onGive={(p) => runInModal(async () => { const r = await api.giveBack(order.id, p); setOrder(r.order); setModal(null); afterGiveBack(r); })} />}
 
       {modal?.kind === 'nosale' && <NoSale me={me} error={modalError} onCancel={() => setModal(null)}
         onConfirm={(reason, pin) => runInModal(async () => { await api.noSale(reason, pin); setModal(null); setToast('Drawer opened. Recorded in the journal.'); })} />}
@@ -767,27 +787,81 @@ function ReasonThenApproval({ me, title, reasons, error, onConfirm, onCancel }: 
   );
 }
 
-function VoidLine({ me, line, order, error, onVoid, onCancel }: { me: Me; line: Line; order: Order; error: string | null; onVoid: (reason: string, pin?: string) => void; onCancel: () => void }) {
-  // Money already taken can't be voided away: the bill would be paid more than it costs.
-  // Then the way is to take the rest, close the bill, and refund the item (a manager approves).
+function VoidLine({ me, line, order, error, onVoid, onVoidAndGiveBack, onCancel }: {
+  me: Me; line: Line; order: Order; error: string | null; onVoid: (reason: string, pin?: string) => void;
+  onVoidAndGiveBack: (p: { idempotencyKey: string; reason: string; paymentId?: string; approverPin?: string }) => void; onCancel: () => void;
+}) {
+  // Money already taken covers this item: a manager voids it and the difference goes back to the customer.
   const left = order.due_pence - order.paid_pence;
   const lineDue = Math.round(line.line_total_pence * (1 + (order.service_charge_bp ?? 0) / 10000));
   if ((order.paid_pence > 0 && lineDue > left) || (error ?? '').includes('more paid than the bill')) {
-    return (
-      <div className="overlay">
-        <div className="dialog">
-          <div className="pin-title">Can't void {line.qty} × {line.name}</div>
-          <div className="pin-hint">{money(order.paid_pence)} has already been paid on this bill, and only {money(Math.max(0, left))} is left to pay. Voiding this item would leave the customer paid more than the bill.</div>
-          <ol className="void-steps">
-            <li>Take the {money(Math.max(0, left))} left to pay, so the bill closes.</li>
-            <li>Tap <b>Bills</b> at the top (supervisor or manager), pick this bill and refund {money(lineDue)} for {line.name}. A manager approves the refund.</li>
-          </ol>
-          <button className="btn primary wide" onClick={onCancel}>OK</button>
-        </div>
-      </div>
-    );
+    return <GiveBackFlow me={me} order={order} over={Math.min(order.paid_pence, lineDue - Math.max(0, left))}
+      title={`Void ${line.qty} × ${line.name}`} reasons={VOID_REASONS} error={error && !error.includes('more paid than the bill') ? error : null}
+      intro={`${money(order.paid_pence)} has been paid on this bill and only ${money(Math.max(0, left))} is left to pay, so voiding this gives the customer money back.`}
+      onGive={(p) => onVoidAndGiveBack({ ...p, reason: p.reason! })} onCancel={onCancel} />;
   }
   return <ReasonThenApproval me={me} error={error} title={`Void ${line.qty} × ${line.name}`} reasons={VOID_REASONS} onConfirm={onVoid} onCancel={onCancel} />;
+}
+
+const GIVE_TO: Record<string, string> = { cash: 'Cash from the drawer', card: 'Back to the card', giftcard: 'Back to the gift card', prepaid: 'Back to the prepaid balance' };
+
+/** The bill is overpaid (a card give-back failed): give the rest back. */
+function GiveBackDialog({ me, order, error, onGive, onCancel }: { me: Me; order: Order; error: string | null; onGive: (p: { idempotencyKey: string; paymentId?: string; approverPin?: string }) => void; onCancel: () => void }) {
+  const over = order.paid_pence - order.due_pence;
+  return <GiveBackFlow me={me} order={order} over={over} title={`Give back ${money(over)}`} error={error}
+    intro="The customer has paid more than the bill. Give the difference back before the bill can close." onGive={onGive} onCancel={onCancel} />;
+}
+
+/** Reason (for a void), then where the money goes, then a manager's PIN unless a manager is signed in. */
+function GiveBackFlow({ me, order, over, title, reasons, intro, error, onGive, onCancel }: {
+  me: Me; order: Order; over: number; title: string; reasons?: string[]; intro: string; error: string | null;
+  onGive: (p: { idempotencyKey: string; reason?: string; paymentId?: string; approverPin?: string }) => void; onCancel: () => void;
+}) {
+  const [key] = useState(() => crypto.randomUUID());
+  const [reason, setReason] = useState<string | null>(reasons ? null : 'Overpaid');
+  const [to, setTo] = useState<string | null | undefined>(undefined);   // undefined: not chosen yet; null: cash first, then cards
+  const ways = order.payments.filter((p) => ['cash', 'card', 'giftcard', 'prepaid'].includes(p.tender) && p.amount_pence - (p.refunded_pence ?? 0) >= over);
+  const send = (pin?: string) => onGive({ idempotencyKey: key, ...(reasons ? { reason: reason! } : {}), ...(to ? { paymentId: to } : {}), ...(pin ? { approverPin: pin } : {}) });
+  const isManager = me.staff.role === 'manager' || me.staff.role === 'admin';
+  if (reason && to !== undefined && !isManager) {
+    return (
+      <div className="overlay"><div className="dialog">
+        <PinPad title="Manager PIN" hint={`${title}: give back ${money(over)}`} error={error} onSubmit={send} onCancel={onCancel} />
+      </div></div>
+    );
+  }
+  return (
+    <div className="overlay">
+      <div className="dialog">
+        <div className="pin-title">{title}</div>
+        <div className="pin-hint">{intro}</div>
+        {error && <div className="pin-error" role="alert">{error}</div>}
+        {!reason ? (
+          <>
+            <div className="pin-hint"><b>Why is it being voided?</b></div>
+            <div className="reasons">{reasons!.map((r) => <button key={r} className="btn wide" onClick={() => setReason(r)}>{r}</button>)}</div>
+          </>
+        ) : (
+          <>
+            <div className="pin-hint"><b>Give {money(over)} back how?</b>{isManager ? '' : ' A manager approves next.'}</div>
+            <div className="reasons">
+              {ways.map((p) => (
+                <button key={p.id} className="btn wide" onClick={() => { setTo(p.id); if (isManager) onGive({ idempotencyKey: key, ...(reasons ? { reason } : {}), paymentId: p.id }); }}>
+                  {GIVE_TO[p.tender]} <span className="small muted">· paid {money(p.amount_pence)}</span>
+                </button>
+              ))}
+              {ways.length !== 1 && (
+                <button className="btn wide" onClick={() => { setTo(null); if (isManager) onGive({ idempotencyKey: key, ...(reasons ? { reason } : {}) }); }}>
+                  Cash first, then cards
+                </button>
+              )}
+            </div>
+          </>
+        )}
+        <button className="btn wide" onClick={onCancel}>Cancel</button>
+      </div>
+    </div>
+  );
 }
 
 function NoSale({ me, error, onConfirm, onCancel }: { me: Me; error: string | null; onConfirm: (reason: string, pin?: string) => void; onCancel: () => void }) {

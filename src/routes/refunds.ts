@@ -7,8 +7,16 @@ import { HttpError } from '../lib/errors.js';
 import type { Dojo } from '../payments/dojo.js';
 import type { Leat } from '../integrations/leat.js';
 import { leatRefund } from './leat.js';
+import { queueTickets } from '../print/queue.js';
 
 const Uuid = z.uuid();
+const GiveBack = z.object({
+  idempotencyKey: z.uuid(),
+  // Which payment to give it back to; left out, cash first, then cards, gift cards and prepaid.
+  paymentId: z.uuid().optional(),
+  approverPin: z.string().regex(/^\d{4,8}$/).optional(),
+}).strict();
+const VoidAndGiveBack = GiveBack.extend({ reason: z.string().trim().min(3).max(200) }).strict();
 const Refund = z.object({
   // Sent again with a retried request: the same key never refunds twice.
   idempotencyKey: z.uuid(),
@@ -119,34 +127,128 @@ export function refundRoutes(app: FastifyInstance, opts: {
       return { ...ins.rows[0]!, tender: p.rows[0].tender, intent: p.rows[0].provider_ref, repeat: false };
     });
 
-    let notice: string | undefined;
-    if (r.tender === 'card' && !r.repeat) {
+    const notice = r.repeat ? undefined : await settle(ctx, { id: r.id, tender: r.tender, intent: r.intent, paymentId: body.paymentId, amountPence: body.amountPence, reason: body.reason });
+    return withTx(pool, ctx, async (c) => ({ order: await loadOrder(c, orderId), refundId: r.id, notice }));
+  });
+
+  /** Sends a card, gift card or prepaid refund to its provider; cash is already done. Returns a notice if it failed. */
+  async function settle(ctx: ActorContext, r: { id: string; tender: string; intent: string | null; paymentId: string; amountPence: number; reason: string }): Promise<string | undefined> {
+    if (r.tender === 'card') {
       // Back to the same card through Dojo. The refund row exists first (pending), so if
       // anything goes wrong after Dojo has refunded, there is still a record to reconcile.
       try {
-        const res = await dojo!.refund(r.intent!, body.amountPence, r.id, body.reason);
+        const res = await dojo!.refund(r.intent!, r.amountPence, r.id, r.reason);
         await withTx(pool, ctx, (c) => c.query(
           `update refund set status = 'done', provider_refund_id = $2 where id = $1 and status = 'pending'`, [r.id, res.refundId]));
       } catch (err) {
         const msg = err instanceof HttpError ? err.message : 'Dojo did not accept the refund';
         await withTx(pool, ctx, (c) => c.query(
           `update refund set status = 'failed', detail = $2 where id = $1 and status = 'pending'`, [r.id, msg.slice(0, 200)]));
-        notice = `Card refund failed: ${msg}`;
+        return `Card refund failed: ${msg}`;
       }
     }
-    if ((r.tender === 'giftcard' || r.tender === 'prepaid') && !r.repeat) {
+    if (r.tender === 'giftcard' || r.tender === 'prepaid') {
       // Back onto the same Leat gift card or prepaid balance.
       try {
-        const tx = await withTx(pool, ctx, (c) => leatRefund(c, leat!, body.paymentId, body.amountPence));
+        const tx = await withTx(pool, ctx, (c) => leatRefund(c, leat!, r.paymentId, r.amountPence));
         await withTx(pool, ctx, (c) => c.query(
           `update refund set status = 'done', provider_refund_id = $2 where id = $1 and status = 'pending'`, [r.id, tx]));
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Leat did not accept the refund';
         await withTx(pool, ctx, (c) => c.query(
           `update refund set status = 'failed', detail = $2 where id = $1 and status = 'pending'`, [r.id, msg.slice(0, 200)]));
-        notice = `${r.tender === 'giftcard' ? 'Gift card' : 'Prepaid'} refund failed: ${msg}`;
+        return `${r.tender === 'giftcard' ? 'Gift card' : 'Prepaid'} refund failed: ${msg}`;
       }
     }
-    return withTx(pool, ctx, async (c) => ({ order: await loadOrder(c, orderId), refundId: r.id, notice }));
+    return undefined;
+  }
+
+  type Back = { id: string; tender: string; intent: string | null; paymentId: string; amountPence: number; reason: string; repeat: boolean };
+
+  /**
+   * Gives back whatever an open bill is overpaid by (after a void), as refunds marked on_open.
+   * The database refuses more than the overpayment, or without a manager. A repeated request
+   * (same key) finds the refunds it already made.
+   */
+  async function giveBack(c: pg.PoolClient, orderId: string, manager: number, key: string, reason: string, paymentId?: string): Promise<Back[]> {
+    const made = (await c.query<{ id: string; tender: string; payment_id: string; amount_pence: number; intent: string | null }>(
+      `select r.id, r.tender, r.payment_id, r.amount_pence, payment_card_intent(r.payment_id) as intent from refund r
+        where r.order_id = $1 and r.idempotency_key in (select md5($2 || ':' || g)::uuid from generate_series(0, 9) g)`, [orderId, key])).rows;
+    if (made.length) return made.map((m) => ({ id: m.id, tender: m.tender, intent: m.intent, paymentId: m.payment_id, amountPence: m.amount_pence, reason, repeat: true }));
+    let over = (await c.query<{ n: number }>(`select order_paid($1) - order_due($1) as n`, [orderId])).rows[0]!.n;
+    if (over <= 0) return [];
+    const pays = (await c.query<{ id: string; tender: string; left: number; intent: string | null }>(
+      `select p.id, p.tender, payment_card_intent(p.id) as intent,
+              p.amount_pence - coalesce((select sum(r.amount_pence) from refund r where r.payment_id = p.id and r.status <> 'failed'), 0) as left
+         from payment p where p.order_id = $1 and p.tender in ('cash', 'card', 'giftcard', 'prepaid')
+        order by array_position(array['cash', 'card', 'giftcard', 'prepaid'], p.tender), p.taken_at desc`, [orderId])).rows
+      .filter((p) => p.left > 0 && (!paymentId || p.id === paymentId)
+        && !(p.tender === 'card' && !dojo) && !((p.tender === 'giftcard' || p.tender === 'prepaid') && !leat));
+    const out: Back[] = [];
+    for (const [i, p] of pays.entries()) {
+      if (over <= 0) break;
+      const amount = Math.min(over, p.left);
+      const r = (await c.query<{ id: string }>(
+        `insert into refund (order_id, payment_id, site_id, tender, amount_pence, reason, requested_by, approved_by, device_id, status, idempotency_key, on_open)
+         values ($1, $2, app_site(), 'cash', $3, $4, app_staff(), $5, app_device(), 'done', md5($6 || ':' || $7)::uuid, true) returning id`,
+        [orderId, p.id, amount, reason, manager, key, String(i)])).rows[0]!;
+      out.push({ id: r.id, tender: p.tender, intent: p.intent, paymentId: p.id, amountPence: amount, reason, repeat: false });
+      over -= amount;
+    }
+    if (over > 0) {
+      throw new HttpError(409, 'cannot_give_back', paymentId
+        ? 'That payment has not got enough left on it: choose another, or give it back in cash'
+        : 'There is no payment on this bill that the money can go back to');
+    }
+    return out;
+  }
+
+  async function finish(ctx: ActorContext, orderId: string, backs: Back[]) {
+    const notices: string[] = [];
+    for (const b of backs) if (!b.repeat) { const n = await settle(ctx, b); if (n) notices.push(n); }
+    const given = backs.map((b) => ({ tender: b.tender, amountPence: b.amountPence }));
+    return withTx(pool, ctx, async (c) => ({
+      order: await loadOrder(c, orderId), givenBack: given,
+      notice: notices.length ? `${notices.join('. ')}. The bill is still overpaid: give the money back another way.` : undefined,
+    }));
+  }
+
+  // Void an item the customer has already paid for, and give back the difference, in one step.
+  app.post('/v1/orders/:id/lines/:lineId/void-and-give-back', async (req) => {
+    const { id, lineId } = z.object({ id: Uuid, lineId: Uuid }).parse(req.params);
+    const body = VoidAndGiveBack.parse(req.body);
+    const ctx = ctxOf(req);
+    const backs = await withTx(pool, ctx, async (c) => {
+      const manager = await managerFor(c, req, body.approverPin);
+      const done = (await c.query(`select 1 from refund where order_id = $1 and idempotency_key = md5($2 || ':0')::uuid`, [id, body.idempotencyKey])).rows[0];
+      if (!done) {
+        // The bill may only be overpaid inside this step: the checks run again when it commits.
+        await c.query('set constraints all deferred');
+        const upd = await c.query<{ sent_at: string | null }>(
+          `update order_line set status = 'voided', voided_by = app_staff(), void_approved_by = $3, void_reason = $4
+            where id = $2 and order_id = $1 and status = 'active' returning sent_at`,
+          [id, lineId, manager === req.staff!.id ? null : manager, body.reason]);
+        if (!upd.rows[0]) throw new HttpError(404, 'not_found', 'Line not found');
+        if (upd.rows[0].sent_at) await queueTickets(c, id, 'void', [lineId], { reason: body.reason });
+      }
+      const b = await giveBack(c, id, manager, body.idempotencyKey, `Void: ${body.reason}`.slice(0, 200), body.paymentId);
+      await c.query('set constraints all immediate');
+      return b;
+    });
+    return finish(ctx, id, backs);
+  });
+
+  // Give back what an open bill is overpaid by (when a card give-back failed, try again or use cash).
+  app.post('/v1/orders/:id/give-back', async (req) => {
+    const id = Uuid.parse((req.params as { id: string }).id);
+    const body = GiveBack.parse(req.body);
+    const ctx = ctxOf(req);
+    const backs = await withTx(pool, ctx, async (c) => {
+      const manager = await managerFor(c, req, body.approverPin);
+      const b = await giveBack(c, id, manager, body.idempotencyKey, 'Overpaid on an open bill', body.paymentId);
+      if (!b.length) throw new HttpError(409, 'not_overpaid', 'This bill is not overpaid');
+      return b;
+    });
+    return finish(ctx, id, backs);
   });
 }

@@ -191,6 +191,10 @@ room bill and its receipt list each charged bill, and the signature can be shown
 
 The till shows a top level first (Food, Drink, Accommodation, Retail), then the pages in it (Starters, Mains; Red Wine, White Wine, Soft Drinks). In a till layout each page has a **Top level** box in the editor. A layout built from a site's products sets it from the product (drinks → Drink, accommodation → Accommodation, the rest → Food). A site with no layout shows Food, Drink and Accommodation, then the product categories under each. When building from a menu, FOOD and DRINKS headings on the menu set the top level; it can be changed per section on the review screen.
 
+## Voiding something already paid for
+
+On an open bill, if the customer has already paid for the item being voided (for example part-paid, then a drink is taken off), the till asks for the void reason and how to give the difference back: cash from the drawer for a cash payment, or back to the card, gift card or prepaid balance it was paid with. A manager approves (their PIN if someone else is signed in). If a card refund fails, the bill shows "Overpaid by £X" and can't close until the money is given back again.
+
 ## Till layout from a menu
 
 Back office → Till layouts → **New from a menu**. Pick the site, then upload the menu as a PDF (saved from the design file, not a scan), a Word (.docx) file or text, or paste the menu text. Press **Match to products**: each section becomes a page and each item a button, in menu order, matched by name (and price, to pick the right size) to what that site sells. Review: green rows matched, amber rows are guesses to check, red rows weren't found (search for the right product, add it as a new product, or leave it off). A till price different from the menu shows as "Price differs" — the till keeps the site's price; change it in Products if the menu is right. **Build layout** saves it as a normal layout to tidy in the editor and give to the site.

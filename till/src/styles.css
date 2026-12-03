@@ -328,3 +328,6 @@ button.row.service { width: 100%; background: transparent; border: 0; padding: 0
 .room-charges .row { display: flex; justify-content: space-between; padding: 4px 0; font-size: 14px; }
 .link-btn { background: none; border: 0; color: inherit; text-decoration: underline; opacity: .7; margin-left: 6px; cursor: pointer; font: inherit; }
 .void-steps { text-align: left; margin: 4px 0 14px; padding-left: 22px; line-height: 1.6; color: var(--text); }
+.overpaid { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; margin-top: 8px; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid #e5534b; background: rgba(229, 83, 75, .12); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.overpaid span { font-size: 12px; color: var(--muted); }
