@@ -47,7 +47,7 @@ export function discountRoutes(app: FastifyInstance, opts: {
   app.get('/v1/discounts/rules', async (req) => withTx(pool, ctxOf(req), async (c) => ({
     rules: (await c.query(
       `select id, name, kind, scope, percent_bp, open, max_bp, max_pence, min_role, needs_note
-         from discount_rule where active order by sort, name`)).rows,
+         from discount_rule where active and not leat_only order by sort, name`)).rows,
   })));
 
   app.post('/v1/orders/:id/discounts', async (req) => {

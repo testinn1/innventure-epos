@@ -2,6 +2,9 @@
 // course in large type, quantities first, notes and voids impossible to miss.
 import { Doc, type Language } from './escpos.js';
 
+/** How each way of paying is named on receipts and reports. */
+export const tenderName = (t: string) => ({ card: 'Card', cash: 'Cash', giftcard: 'Gift card', prepaid: 'Leat prepaid' } as Record<string, string>)[t] ?? t;
+
 export interface TicketLine { qty: number; name: string; note: string | null; course: string; called: boolean; mods?: string[]; allergens?: string[]; seat?: number | null }
 export interface TicketInfo {
   table: string; server: string; at: Date; station: string; allergies?: string[];
@@ -140,7 +143,7 @@ export function receiptTicket(r: ReceiptData): Buffer {
   if (r.servicePence > 0) d.pair(`Service charge ${r.serviceBp / 100}% (optional)`, gbp(r.servicePence));
   d.bold(true).tall(true).pair(r.final ? 'TOTAL PAID' : 'TOTAL TO PAY', gbp(r.totalPence)).tall(false).bold(false);
   for (const p of r.payments) {
-    d.pair(p.tender === 'card' ? 'Card' : 'Cash', gbp(p.amount_pence + p.change_pence));
+    d.pair(tenderName(p.tender), gbp(p.amount_pence + p.change_pence));
     if (p.change_pence > 0) d.pair('Change', gbp(p.change_pence));
   }
   d.rule().text('VAT summary');
@@ -182,8 +185,8 @@ export function readTicket(r: ReadData): Buffer {
     .pair('  Items', gbp(t.items_pence)).pair('  Discounts', `-${gbp(t.discounts_pence ?? 0)}`).pair('  Service charge', gbp(t.service_pence))
     .pair('Bills', String(t.bills)).pair('Average bill', t.bills ? gbp(Math.round(t.total_pence / t.bills)) : gbp(0)).rule();
   d.bold(true).text('Payments').bold(false);
-  for (const p of t.payments) d.pair(`  ${p.tender === 'card' ? 'Card' : 'Cash'} (${p.count})`, gbp(p.pence));
-  for (const p of t.refunds ?? []) d.pair(`  Refunds ${p.tender === 'card' ? 'card' : 'cash'} (${p.count})`, `-${gbp(p.pence)}`);
+  for (const p of t.payments) d.pair(`  ${tenderName(p.tender)} (${p.count})`, gbp(p.pence));
+  for (const p of t.refunds ?? []) d.pair(`  Refunds ${tenderName(p.tender).toLowerCase()} (${p.count})`, `-${gbp(p.pence)}`);
   if (t.refunds_pence) d.bold(true).pair('Net takings', gbp(t.total_pence - t.refunds_pence)).bold(false);
   if (t.gratuity_pence) d.pair('  Card tips (not takings)', gbp(t.gratuity_pence));
   if (t.float_pence) d.pair('  Float in', gbp(t.float_pence));

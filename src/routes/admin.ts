@@ -1,6 +1,7 @@
 import { sendClockEvents, type Workforce } from '../integrations/workforce.js';
 import { sendQueuedSales, syncAllergens, type IndiCater } from '../integrations/indicater.js';
 import type { Dojo } from '../payments/dojo.js';
+import type { Leat } from '../integrations/leat.js';
 // Home Office back office. Every change goes through the database as the signed-in manager,
 // whose session the database itself checks; see migration 006.
 import { timingSafeEqual } from 'node:crypto';
@@ -32,8 +33,9 @@ function readCookie(req: FastifyRequest): string | null {
   return null;
 }
 
-export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; pool: pg.Pool; dojo: Dojo | null; indicater: IndiCater | null; workforce: Workforce | null }) {
+export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; pool: pg.Pool; dojo: Dojo | null; indicater: IndiCater | null; workforce: Workforce | null; leat?: Leat | null }) {
   const { cfg, pool, dojo, indicater, workforce } = opts;
+  const leat = opts.leat ?? null;
   const secure = cfg.NODE_ENV === 'production';
   const setCookie = (reply: FastifyReply, token: string, maxAge: number) =>
     reply.header('set-cookie', `${COOKIE}=${token}; Path=/v1/admin; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`);
@@ -780,10 +782,11 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
     minRole: z.enum(['team', 'supervisor', 'manager']),
     needsNote: z.boolean(),
     active: z.boolean(),
+    leatOnly: z.boolean().default(false),
   }).strict();
 
   app.get('/v1/admin/discounts', async (req) => asAdmin(req, async (c) => ({
-    rules: (await c.query(`select id, code, name, kind, scope, percent_bp, open, max_bp, max_pence, min_role, needs_note, active, sort
+    rules: (await c.query(`select id, code, name, kind, scope, percent_bp, open, max_bp, max_pence, min_role, needs_note, active, sort, leat_only
                              from discount_rule order by sort, name`)).rows,
   })));
 
@@ -792,11 +795,11 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
     return asAdmin(req, async (c) => {
       const code = b.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 14) + '_' + Math.random().toString(36).slice(2, 6).toUpperCase();
       const r = await c.query(
-        `insert into discount_rule (code, name, kind, scope, percent_bp, open, max_bp, max_pence, min_role, needs_note, active, sort)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, (select coalesce(max(sort), 0) + 10 from discount_rule)) returning id`,
+        `insert into discount_rule (code, name, kind, scope, percent_bp, open, max_bp, max_pence, min_role, needs_note, active, leat_only, sort)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, (select coalesce(max(sort), 0) + 10 from discount_rule)) returning id`,
         [code.replace(/^_/, 'D'), b.name, b.kind, b.kind === 'comp' ? 'line' : b.scope, b.kind === 'percent' && !b.open ? b.percentBp : null,
-         b.kind === 'amount' || (b.kind === 'percent' && b.open), b.kind === 'percent' && b.open ? b.maxBp : null, b.kind === 'amount' ? b.maxPence : null,
-         b.minRole, b.needsNote, b.active]);
+         b.kind === 'amount' || (b.kind === 'percent' && b.open), b.kind === 'percent' && b.open ? b.maxBp : null, b.kind === 'amount' || (b.kind === 'comp' && b.leatOnly) ? b.maxPence : null,
+         b.leatOnly ? 'team' : b.minRole, b.leatOnly ? false : b.needsNote, b.active, b.leatOnly]);
       return { id: r.rows[0].id };
     });
   });
@@ -808,12 +811,80 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
       const cur = (await c.query<{ kind: string }>(`select kind from discount_rule where id = $1`, [id])).rows[0];
       if (!cur) throw new HttpError(404, 'not_found', 'Discount not found');
       await c.query(
-        `update discount_rule set name = $2, percent_bp = $3, open = $4, max_bp = $5, max_pence = $6, min_role = $7, needs_note = $8, active = $9
+        `update discount_rule set name = $2, percent_bp = $3, open = $4, max_bp = $5, max_pence = $6, min_role = $7, needs_note = $8, active = $9, leat_only = $10
           where id = $1`,
         [id, b.name, cur.kind === 'percent' && !b.open ? b.percentBp : null, cur.kind === 'amount' || (cur.kind === 'percent' && b.open),
-         cur.kind === 'percent' && b.open ? b.maxBp : null, cur.kind === 'amount' ? b.maxPence : null, b.minRole, b.needsNote, b.active]);
+         cur.kind === 'percent' && b.open ? b.maxBp : null, cur.kind === 'amount' || (cur.kind === 'comp' && b.leatOnly) ? b.maxPence : null,
+         b.leatOnly ? 'team' : b.minRole, b.leatOnly ? false : b.needsNote, b.active, b.leatOnly]);
       return { ok: true };
     });
+  });
+
+  // ---------------------------------------------------------------- Leat
+
+  app.get('/v1/admin/leat', async (req) => asAdmin(req, async (c) => {
+    let shops: { uuid: string; name: string }[] = [];
+    let rewards: { uuid: string; title: string; requiredCredits: number; active: boolean }[] = [];
+    let promotions: { uuid: string; name: string }[] = [];
+    let error: string | null = null;
+    if (leat) {
+      try { [shops, rewards, promotions] = await Promise.all([leat.shops(), leat.rewards(), leat.promotions()]); }
+      catch (e) { error = e instanceof Error ? e.message : String(e); }
+    }
+    return {
+      connected: !!leat, error, shops, rewards, promotions,
+      sites: (await c.query(`select code, name, leat_shop_uuid from site order by name`)).rows,
+      links: (await c.query(`select l.kind, l.leat_uuid, l.name, l.rule_id, r.name as rule_name from leat_link l join discount_rule r on r.id = l.rule_id order by l.kind, l.name`)).rows,
+      rules: (await c.query(`select id, name, kind, scope from discount_rule where leat_only and active order by name`)).rows,
+      counts: (await c.query(`select status, count(*)::int as n from leat_job group by status`)).rows,
+      problems: (await c.query(
+        `select j.id, s.code as site, j.kind, j.status, j.attempts, j.last_error, j.created_at
+           from leat_job j join site s on s.id = j.site_id
+          where j.last_error is not null and j.status in ('pending', 'failed') order by j.created_at desc limit 30`)).rows,
+      unknown: (await c.query(
+        `select p.id, s.code as site, p.kind, p.amount_pence, p.card_label, p.created_at, st.display_name as staff, p.order_id
+           from leat_payment p join site s on s.id = p.site_id join staff st on st.id = p.staff_id
+          where p.status = 'unknown' order by p.created_at`)).rows,
+    };
+  }));
+
+  app.post('/v1/admin/leat/sites/:code', async (req) => {
+    const code = SiteCode.parse((req.params as { code: string }).code);
+    const b = z.object({ shopUuid: z.uuid().nullable() }).strict().parse(req.body);
+    return asAdmin(req, async (c) => {
+      const r = await c.query(`update site set leat_shop_uuid = $2 where code = $1`, [code, b.shopUuid]);
+      if (!r.rowCount) throw new HttpError(404, 'not_found', 'No such site');
+      return { ok: true };
+    });
+  });
+
+  // Which Leat reward or voucher promotion gives which "Leat only" discount. ruleId null unlinks it.
+  app.post('/v1/admin/leat/links', async (req) => {
+    const b = z.object({ kind: z.enum(['reward', 'promotion']), leatUuid: z.uuid(), name: z.string().trim().min(1).max(120),
+      ruleId: z.number().int().positive().nullable() }).strict().parse(req.body);
+    return asAdmin(req, async (c) => {
+      if (b.ruleId === null) {
+        await c.query(`delete from leat_link where kind = $1 and leat_uuid = $2`, [b.kind, b.leatUuid]);
+        return { ok: true };
+      }
+      const rule = (await c.query(`select 1 from discount_rule where id = $1 and leat_only`, [b.ruleId])).rows[0];
+      if (!rule) throw new HttpError(409, 'not_allowed', 'Choose a discount marked "Leat only"');
+      await c.query(
+        `insert into leat_link (kind, leat_uuid, name, rule_id) values ($1, $2, $3, $4)
+         on conflict (kind, leat_uuid) do update set name = excluded.name, rule_id = excluded.rule_id`,
+        [b.kind, b.leatUuid, b.name, b.ruleId]);
+      return { ok: true };
+    });
+  });
+
+  app.post('/v1/admin/leat/retry', async (req) => asAdmin(req, async (c) => ({
+    retried: (await c.query<{ n: number }>(`select leat_job_retry() as n`)).rows[0]!.n,
+  })));
+
+  app.post('/v1/admin/leat/payments/:id/resolve', async (req) => {
+    const id = z.uuid().parse((req.params as { id: string }).id);
+    const b = z.object({ note: z.string().trim().min(3).max(200) }).strict().parse(req.body);
+    return asAdmin(req, async (c) => { await c.query(`select leat_payment_resolve($1, $2)`, [id, b.note]); return { ok: true }; });
   });
 
   // Card machines on Innventure's Dojo account, for linking to tills.

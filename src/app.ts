@@ -21,10 +21,11 @@ import { hubRoutes } from './routes/hub.js';
 import { kitchenRoutes } from './routes/kitchen.js';
 import { orderRoutes } from './routes/orders.js';
 import { makeMailer, type Mailer } from './lib/mailer.js';
+import { makeLeat, sendLeatJobs, type Leat } from './integrations/leat.js';
 
 declare module 'fastify' { interface FastifyInstance { cardSweep: (idle?: number) => Promise<number> } }
 
-export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo | null; indicater?: IndiCater | null; workforce?: Workforce | null; mailer?: Mailer | null } = {}) {
+export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo | null; indicater?: IndiCater | null; workforce?: Workforce | null; mailer?: Mailer | null; leat?: Leat | null } = {}) {
   const app = Fastify({
     bodyLimit: 32 * 1024,
     // Trust only Railway's own proxy (one hop). Trusting every hop would take the client's
@@ -97,7 +98,9 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo |
   app.decorate('cardSweep', (idle?: number) => hooks.cardSweep?.(idle) ?? Promise.resolve(0));
   const mailer = deps.mailer !== undefined ? deps.mailer
     : cfg.SMTP_URL && cfg.RECEIPT_FROM ? makeMailer(cfg.SMTP_URL, cfg.RECEIPT_FROM) : null;
-  await app.register(orderRoutes, { pool, auth, dojo, mailer, cardTestMode: dojoTestMode(cfg), cardCheckSeconds: cfg.CARD_CHECK_SECONDS, hooks });
+  const leat = deps.leat !== undefined ? deps.leat
+    : cfg.LEAT_API_KEY ? makeLeat({ baseUrl: cfg.LEAT_URL, token: cfg.LEAT_API_KEY }) : null;
+  await app.register(orderRoutes, { pool, auth, dojo, mailer, leat, cardTestMode: dojoTestMode(cfg), cardCheckSeconds: cfg.CARD_CHECK_SECONDS, hooks });
   await app.register(kitchenRoutes, { pool, auth });
   await app.register(hubRoutes, { pool, auth });
   const indicater = deps.indicater !== undefined ? deps.indicater
@@ -106,7 +109,18 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo |
       : null;
   const workforce = deps.workforce !== undefined ? deps.workforce
     : cfg.WORKFORCE_TOKEN ? makeWorkforce({ baseUrl: cfg.WORKFORCE_URL, token: cfg.WORKFORCE_TOKEN }) : null;
-  await app.register(adminRoutes, { cfg, pool, dojo, indicater, workforce });
+  await app.register(adminRoutes, { cfg, pool, dojo, indicater, workforce, leat });
+  // Points, voucher redemptions and reversals go to Leat every 30 seconds. One run at a time.
+  if (leat && cfg.INDICATER_SYNC_SECONDS > 0) {
+    let busy = false;
+    const timer = setInterval(() => {
+      if (busy) return;
+      busy = true;
+      sendLeatJobs(pool, leat, app.log).catch((e) => app.log.warn({ err: e instanceof Error ? e.message : String(e) }, 'Leat sync')).finally(() => { busy = false; });
+    }, 30_000);
+    timer.unref();
+    app.addHook('onClose', async () => clearInterval(timer));
+  }
   if (workforce && cfg.INDICATER_SYNC_SECONDS > 0) {
     let busy = false;
     const timer = setInterval(() => {

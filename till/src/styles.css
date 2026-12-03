@@ -310,3 +310,11 @@ button.row.service { width: 100%; background: transparent; border: 0; padding: 0
 .tallergy { background: var(--danger); color: #fff; font-weight: 800; padding: 6px 8px; border-radius: 6px; margin: 4px 0; text-transform: uppercase; }
 .tmod { display: block; font-size: 14px; font-weight: 700; }
 .tallergen { display: block; font-size: 13px; font-weight: 800; color: var(--danger); text-transform: uppercase; }
+
+/* Leat */
+.list-btns { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; max-height: 46vh; overflow-y: auto; }
+.list-btns .btn { display: flex; justify-content: space-between; text-align: left; }
+.dialog.leat { min-width: min(520px, 94vw); }
+.leat-card { padding: 12px 14px; border-radius: 12px; background: rgba(127,127,127,.1); margin-bottom: 8px; }
+.leat-figs { display: flex; gap: 16px; font-size: 18px; margin: 4px 0; }
+.leat-guest { font-size: 13px; opacity: .8; }

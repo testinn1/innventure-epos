@@ -36,6 +36,9 @@ const schema = z.object({
   // the address receipts come from. Email receipts stay off until both are set.
   SMTP_URL: z.string().regex(/^smtps?:\/\/\S+$/, 'must be an smtp:// or smtps:// address').optional(),
   RECEIPT_FROM: z.string().trim().max(120).regex(/^[^\r\n<>]*(<[^\s@<>]+@[^\s@<>]+>|[^\s@<>]+@[^\s@<>]+)$/, 'must be an email address').optional(),
+  // Leat (loyalty, vouchers, gift cards, prepaid): on once a Personal Access Token is set.
+  LEAT_URL: z.url().default('https://api.leat.com'),
+  LEAT_API_KEY: z.string().trim().regex(/^[A-Za-z0-9._|-]{20,2000}$/, 'must be a Leat Personal Access Token').optional(),
   CARD_CHECK_SECONDS: z.coerce.number().int().min(0).max(600).default(15),
   DOJO_API_VERSION: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default('2026-02-27'),
 });
@@ -53,6 +56,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (c.NODE_ENV === 'production' && c.RATE_LIMIT_SCALE !== 1) throw new Error('Invalid configuration: RATE_LIMIT_SCALE must be 1 in production');
   if (c.NODE_ENV === 'production' && !c.WORKFORCE_URL.startsWith('https://')) throw new Error('Invalid configuration: WORKFORCE_URL must use https');
   if (c.NODE_ENV === 'production' && !c.INDICATER_URL.startsWith('https://')) throw new Error('Invalid configuration: INDICATER_URL must use https');
+  if (c.NODE_ENV === 'production' && !c.LEAT_URL.startsWith('https://')) throw new Error('Invalid configuration: LEAT_URL must use https');
   if (c.NODE_ENV === 'production' && !c.DOJO_API_URL.startsWith('https://')) throw new Error('Invalid configuration: DOJO_API_URL must use https');
   if (c.NODE_ENV === 'production' && c.SMTP_URL && !c.SMTP_URL.startsWith('smtps://') && !/[?&]requireTLS=true/.test(c.SMTP_URL)) {
     throw new Error('Invalid configuration: SMTP_URL must use smtps://, or smtp:// with ?requireTLS=true');

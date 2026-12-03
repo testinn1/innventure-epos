@@ -7,7 +7,7 @@ import { PinPad } from './PinPad';
 
 export type FunctionId =
   | 'tables' | 'bills' | 'soldout' | 'allergens' | 'clock' | 'cash' | 'nosale' | 'refusal' | 'reports'
-  | 'allergy' | 'split' | 'moveitems' | 'join' | 'handover' | 'takeaway';
+  | 'allergy' | 'split' | 'moveitems' | 'join' | 'handover' | 'takeaway' | 'leat';
 
 /** One screen for the everyday tasks, so nobody hunts through menus. */
 export function FunctionsMenu({ me, order, onPick, onClose }: {
@@ -31,6 +31,7 @@ export function FunctionsMenu({ me, order, onPick, onClose }: {
             {tile('split', 'Split bill', 'By item, seat or equally', true, !open || order.due_pence - order.paid_pence <= 0)}
             {tile('moveitems', 'Move items', 'To another table', true, !open)}
             {tile('join', 'Join tables', 'Bring another bill onto this one', order.order_type === 'table', !open)}
+            {tile('leat', 'Leat', order.leat_contact_label ?? 'Guest, rewards, vouchers', !!me.leat && !order.training, !open && !order.leat_contact_uuid)}
             {tile('handover', 'Hand over', order.server_name ? `Now: ${order.server_name}` : 'To another server', true, !open)}
           </div>
         </>}

@@ -19,6 +19,7 @@ import {
   OptionsPicker, Refusal, SoldOut, SplitBill, type FunctionId,
 } from './Functions';
 import type { CardAttempt, Order as OrderT } from './api';
+import { LeatPanel, LeatPay } from './Leat';
 
 type Modal =
   | { kind: 'new' }
@@ -54,6 +55,8 @@ type Modal =
   | { kind: 'c25'; item: MenuItem; extra: Extra }
   | { kind: 'licence'; item: MenuItem; extra: Extra }
   | { kind: 'email'; orderId: string }
+  | { kind: 'leat' }
+  | { kind: 'leatpay' }
   | null;
 
 /** What else goes with an item when it is added: chosen options, or a typed weight. */
@@ -421,6 +424,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
 
       {modal?.kind === 'pay' && order && <Pay remaining={split ? Math.min(split.amount, remaining) : remaining} card={me.training ? undefined : me.card} error={modalError}
         onCancel={() => { setSplit(null); setModal(null); }} onSplit={order.status === 'open' && remaining > 0 && !split ? () => setModal({ kind: 'split' }) : undefined}
+        onLeat={me.leat && !order.training ? () => setModal({ kind: 'leatpay' }) : undefined}
         onCard={(amountPence) => runInModal(async () => {
           const r = await api.cardStart(order.id, amountPence);
           setModal({ kind: 'card', attempt: r.attempt });
@@ -463,6 +467,10 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
       {modal?.kind === 'card' && order && <CardWait me={me} attempt={modal.attempt}
         onApproved={(o) => run(() => afterPayment(o, 0))}
         onBack={() => setModal({ kind: 'pay' })} />}
+
+      {modal?.kind === 'leat' && order && <LeatPanel order={order} onOrder={(o) => { setOrder(o); refreshOrders(); }} onClose={() => setModal(null)} />}
+      {modal?.kind === 'leatpay' && order && <LeatPay order={order} amount={split ? Math.min(split.amount, remaining) : remaining}
+        onBack={() => setModal({ kind: 'pay' })} onPaid={(o) => run(() => afterPayment(o, 0))} />}
 
       {modal?.kind === 'functions' && <FunctionsMenu me={me} order={order} onClose={() => setModal(null)} onPick={(f: FunctionId) => {
         if (f === 'tables') setModal({ kind: hasPlan ? 'plan' : 'new' });
@@ -569,6 +577,7 @@ function Basket({ order, onLine, onPark, onPrintBill, onDiscount, onMove, onCove
       {order.training && <div className="allergy-banner training">TRAINING BILL</div>}
       {order.allergies?.length ? <button className="allergy-banner" onClick={onAllergy}>ALLERGY: {order.allergies.join(', ')}</button>
         : order.status === 'open' && <button className="allergy-add" onClick={onAllergy}>+ Guest allergy</button>}
+      {order.leat_contact_label && <div className="leat-guest">Leat: {order.leat_contact_label}</div>}
       {order.server_name && order.server_name && order.server_id !== order.opened_by && <div className="muted small">Server: {order.server_name}</div>}
       {groups.map((g) => (
         <div key={g.id}>
@@ -734,8 +743,8 @@ function NoSale({ me, error, onConfirm, onCancel }: { me: Me; error: string | nu
   return <ReasonThenApproval me={me} error={error} title="Open drawer, no sale" reasons={['Change for float', 'Cash lift', 'Petty cash', 'Till check']} onConfirm={onConfirm} onCancel={onCancel} />;
 }
 
-function Pay({ remaining, card, error, onPay, onCard, onCancel, onSplit }: {
-  remaining: number; card?: Me['card']; error: string | null; onCancel: () => void; onSplit?: () => void;
+function Pay({ remaining, card, error, onPay, onCard, onCancel, onSplit, onLeat }: {
+  remaining: number; card?: Me['card']; error: string | null; onCancel: () => void; onSplit?: () => void; onLeat?: () => void;
   onPay: (p: { tender: 'cash'; amountPence: number; tenderedPence?: number }) => void;
   onCard: (amountPence: number) => void;
 }) {
@@ -781,6 +790,7 @@ function Pay({ remaining, card, error, onPay, onCard, onCancel, onSplit }: {
         </div>
         <div className="row-btns">
           {onSplit && <button className="btn wide" onClick={onSplit}>Split the bill</button>}
+          {onLeat && <button className="btn wide" onClick={onLeat}>Gift card / prepaid</button>}
           <button className="btn wide" onClick={onCancel}>Back</button>
         </div>
       </div>

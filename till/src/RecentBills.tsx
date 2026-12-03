@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, money, type ClosedSummary, type FoundBill, type Me, type Order, type Payment } from './api';
+import { api, money, tenderName, type ClosedSummary, type FoundBill, type Me, type Order, type Payment } from './api';
 import { PinPad } from './PinPad';
 import { ReopenBill } from './Functions';
 
@@ -120,7 +120,7 @@ export function RecentBills({ me, onClose, onToast, onReopened }: { me: Me; onCl
               const left = p.amount_pence - (p.refunded_pence ?? 0);
               return (
                 <div key={p.id} className="row pay-row">
-                  <span>{p.tender === 'card' ? 'Card' : 'Cash'} {money(p.amount_pence)}
+                  <span>{tenderName(p.tender)} {money(p.amount_pence)}
                     {p.gratuity_pence ? <span className="muted small"> + tip {money(p.gratuity_pence)}</span> : null}
                     {p.refunded_pence ? <span className="refunded"> refunded {money(p.refunded_pence)}</span> : null}</span>
                   {canRefund && <button className="btn" disabled={busy || left <= 0} onClick={() => { setError(null); setRefundKey(crypto.randomUUID()); setRefunding(p); }}>
@@ -161,7 +161,7 @@ function RefundPayment({ me, order, payment, busy, error, onRefund, onCancel }: 
     return (
       <div className="overlay">
         <div className="dialog">
-          <PinPad title="Manager PIN" hint={`Refund ${money(amount)} to ${payment.tender === 'card' ? 'card' : 'cash'}: ${reason}`}
+          <PinPad title="Manager PIN" hint={`Refund ${money(amount)} to ${tenderName(payment.tender).toLowerCase()}: ${reason}`}
             error={error} busy={busy} onSubmit={(pin) => onRefund(amount, reason, pin)} onCancel={onCancel} />
         </div>
       </div>
@@ -171,8 +171,8 @@ function RefundPayment({ me, order, payment, busy, error, onRefund, onCancel }: 
   return (
     <div className="overlay">
       <div className="dialog refund">
-        <div className="pin-title">Refund {payment.tender === 'card' ? 'card' : 'cash'} payment</div>
-        <div className="pin-hint">Up to {money(left)}. {payment.tender === 'card' ? 'Goes back to the same card through Dojo.' : 'Hand the cash back from the drawer.'} {manager ? 'Recorded under your name.' : 'A manager will need to approve.'}</div>
+        <div className="pin-title">Refund {tenderName(payment.tender).toLowerCase()} payment</div>
+        <div className="pin-hint">Up to {money(left)}. {payment.tender === 'card' ? 'Goes back to the same card through Dojo.' : payment.tender === 'cash' ? 'Hand the cash back from the drawer.' : 'Goes back onto the same Leat gift card or balance.'} {manager ? 'Recorded under your name.' : 'A manager will need to approve.'}</div>
         {error && <div className="pin-error" role="alert">{error}</div>}
         <div className="pay-cols">
           <div>

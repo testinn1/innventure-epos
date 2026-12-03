@@ -58,6 +58,11 @@ Deploying on Railway: [docs/DEPLOY.md](docs/DEPLOY.md)
   sold-out items and counts; Challenge 25, licensed hours with manager override and a
   refusals register; takeaway VAT per product; email receipts; training mode per till;
   one Functions screen for all of it
+- Leat: find a guest by card, app QR code or email (only a masked email is kept); points
+  sent once the bill is paid and adjusted on refunds; rewards and vouchers give only the
+  "Leat only" discounts linked to them, with free items capped by value; gift card and
+  prepaid payments taken in Leat first, refunded back to the card, with unanswered payments
+  held for a manager to check
 - The till app (`till/`): set-up code, PIN pad, open bills, product tabs by course, basket
   grouped by course, void with supervisor PIN, no-sale, cash with change, part payments,
   automatic sign-out after 90 seconds idle. Served by the API from the same address under a

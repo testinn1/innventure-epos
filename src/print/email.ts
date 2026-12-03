@@ -1,4 +1,5 @@
 import { vatSummary, type ReceiptData } from './tickets.js';
+import { tenderName } from './tickets.js';
 
 const gbp = (p: number) => `${p < 0 ? '-' : ''}£${(Math.abs(p) / 100).toFixed(2)}`;
 const esc = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!));
@@ -13,7 +14,7 @@ export function emailReceipt(r: Omit<ReceiptData, 'language' | 'columns'>) {
   for (const d of r.discounts ?? []) sums.push([d.name, `-${gbp(d.pence)}`]);
   if (r.servicePence > 0) sums.push([`Service charge ${r.serviceBp / 100}% (optional)`, gbp(r.servicePence)]);
   sums.push(['Total paid', gbp(r.totalPence)]);
-  for (const p of r.payments) sums.push([p.tender === 'card' ? 'Card' : 'Cash', gbp(p.amount_pence)]);
+  for (const p of r.payments) sums.push([tenderName(p.tender), gbp(p.amount_pence)]);
   const vatRows: [string, string][] = vat.map((v) => [`VAT ${v.code === 'NA' ? 'none' : `${v.rate_bp / 100}%`} on ${gbp(v.gross)}`, gbp(v.vat)]);
   const head = [r.site.legal_name && r.site.legal_name !== r.site.name ? r.site.legal_name : null, r.site.address,
     r.site.vat_number ? `VAT No. ${r.site.vat_number}` : null].filter(Boolean) as string[];

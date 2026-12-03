@@ -5,7 +5,7 @@ export interface Device { deviceId: string; siteId: number; name: string; device
 export interface Me {
   staff: { id: number; name: string; role: Role }; device: { name: string };
   site: { code: string; name: string; challenge25?: boolean; service_removal_pin?: boolean };
-  card?: { available: boolean; testMode: boolean }; training?: boolean; email?: boolean;
+  card?: { available: boolean; testMode: boolean }; training?: boolean; email?: boolean; leat?: boolean;
 }
 export interface CardAttempt { id: string; status: 'started' | 'signature' | 'unknown' | 'approved' | 'declined' | 'cancelled' | 'failed'; amount_pence: number; detail: string | null; prompt?: string | null }
 export interface CardResult { attempt: CardAttempt; order?: Order; notice?: string }
@@ -32,10 +32,12 @@ export interface Line {
   weight_g?: number | null; weight_source?: 'scale' | 'typed' | null; price_per_kg_pence?: number | null; scan_code?: string | null;
   seat?: number | null; split_paid_at?: string | null; modifiers?: { id: number; group: string; name: string; price: number }[];
 }
-export interface Payment { id: string; tender: 'cash' | 'card'; amount_pence: number; change_pence: number; gratuity_pence?: number; refunded_pence?: number; taken_at?: string }
-export interface Refund { id: string; payment_id: string; tender: 'cash' | 'card'; amount_pence: number; reason: string; status: 'pending' | 'done' | 'failed'; detail: string | null; created_at: string }
+export interface Payment { id: string; tender: 'cash' | 'card' | 'giftcard' | 'prepaid'; amount_pence: number; change_pence: number; gratuity_pence?: number; refunded_pence?: number; taken_at?: string }
+export interface Refund { id: string; payment_id: string; tender: 'cash' | 'card' | 'giftcard' | 'prepaid'; amount_pence: number; reason: string; status: 'pending' | 'done' | 'failed'; detail: string | null; created_at: string }
 export interface DiscountRule { id: number; name: string; kind: 'percent' | 'amount' | 'comp'; scope: 'line' | 'bill'; percent_bp: number | null; open: boolean; max_bp: number | null; max_pence: number | null; min_role: 'team' | 'supervisor' | 'manager'; needs_note: boolean }
 export interface CashPosition { standard_float_pence?: number; in_drawer_pence: number; float_pence: number; cash_sales_pence: number; lifts_pence: number; paid_outs_pence: number; movements: { id: string; kind: 'float' | 'lift' | 'paid_out'; amount_pence: number; reason: string | null; at: string; by_name: string; approved_name: string | null }[] }
+export interface LeatReward { uuid: string; title: string; requiredCredits: number; scope: 'line' | 'bill'; affordable: boolean }
+export interface LeatCustomer { uuid: string; label: string; credits: number; prepaidPence: number; rewards: LeatReward[] }
 export interface FoundBill { id: string; order_type: string; table_label: string | null; status: string; opened_at: string; closed_at: string | null; bill_ref: string; due_pence: number; paid_pence: number; tenders: string | null }
 export interface ClosedSummary { bill_ref?: string; id: string; order_type: string; table_label: string | null; closed_at: string; due_pence: number; refunded_pence: number }
 export interface Order {
@@ -46,6 +48,7 @@ export interface Order {
   next_course: FoodCourse | null;
   allergies?: string[]; server_id?: number; server_name?: string | null; training?: boolean; opened_by?: number;
   licence_override_by?: number | null; age_checked_by?: number | null; closed_at?: string | null;
+  leat_contact_uuid?: string | null; leat_contact_label?: string | null;
 }
 export type FoodCourse = 'small' | 'large' | 'dessert';
 export interface OrderSummary { id: string; order_type: Order['order_type']; table_label: string | null; due_pence: number; paid_pence: number }
@@ -220,6 +223,24 @@ export const api = {
   printerStatus: () => call<PrinterStatus>('GET', '/v1/printers/status'),
   kitchen: () => call<KitchenFeed>('GET', '/v1/kitchen'),
   bump: (orderId: string, course: Course) => call<{ done: number }>('POST', '/v1/kitchen/bump', { orderId, course }),
+  // Leat: the server does all the talking to Leat; the till only asks.
+  leatFind: (q: { code: string } | { email: string }) => call<LeatCustomer>('POST', '/v1/leat/find', q),
+  leatCustomer: (orderId: string) => call<{ customer: LeatCustomer | null }>('GET', `/v1/orders/${orderId}/leat/customer`),
+  leatAttach: (orderId: string, contactUuid: string | null) =>
+    call<{ order: Order; customer: LeatCustomer | null }>('POST', `/v1/orders/${orderId}/leat/customer`, { contactUuid }),
+  leatReward: (orderId: string, rewardUuid: string, lineId?: string) =>
+    call<Order>('POST', `/v1/orders/${orderId}/leat/reward`, { rewardUuid, ...(lineId ? { lineId } : {}) }),
+  leatVoucher: (orderId: string, code: string, lineId?: string) =>
+    call<Order>('POST', `/v1/orders/${orderId}/leat/voucher`, { code, ...(lineId ? { lineId } : {}) }),
+  giftcardCheck: (code: string) => call<{ uuid: string; balancePence: number; active: boolean; expires: string | null; label: string }>('POST', '/v1/leat/giftcard', { code }),
+  giftcardPay: (orderId: string, code: string, amountPence: number) => {
+    const idempotencyKey = crypto.randomUUID();
+    return retrying(() => call<Order>('POST', `/v1/orders/${orderId}/leat/giftcard/pay`, { idempotencyKey, code, amountPence }));
+  },
+  prepaidPay: (orderId: string, amountPence: number) => {
+    const idempotencyKey = crypto.randomUUID();
+    return retrying(() => call<Order>('POST', `/v1/orders/${orderId}/leat/prepaid/pay`, { idempotencyKey, amountPence }));
+  },
   close: (orderId: string) => call<Order>('POST', `/v1/orders/${orderId}/close`),
   noSale: (reason: string, approverPin?: string) =>
     call<{ open: boolean }>('POST', '/v1/drawer/no-sale', { reason, ...(approverPin ? { approverPin } : {}) }),
@@ -248,3 +269,6 @@ export const REFUSAL_REASONS: { id: string; label: string }[] = [
   { id: 'proxy', label: 'Buying for someone under age' }, { id: 'other', label: 'Other' },
 ];
 export const canApprove = (r: Role) => r !== 'team';
+
+/** How each way of paying is named on screen. */
+export const tenderName = (t: string) => ({ card: 'Card', cash: 'Cash', giftcard: 'Gift card', prepaid: 'Leat prepaid' } as Record<string, string>)[t] ?? t;

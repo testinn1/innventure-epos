@@ -7,11 +7,12 @@ import { FloorPlan } from './FloorPlan';
 import { Layouts } from './Layouts';
 import { Integrations } from './Integrations';
 import { WorkforcePage } from './Workforce';
+import { LeatPage } from './Leat';
 import { ImportPage, Products } from './Products';
 import { OptionsPage, RefusalsPage } from './Options';
 import './admin.css';
 
-type Page = 'options' | 'refusals' | 'products' | 'indicater' | 'workforce' | 'layouts' | 'tables' | 'discounts' | 'import' | 'staff' | 'devices' | 'printers' | 'sites' | 'reports' | 'managers' | 'activity';
+type Page = 'leat' | 'options' | 'refusals' | 'products' | 'indicater' | 'workforce' | 'layouts' | 'tables' | 'discounts' | 'import' | 'staff' | 'devices' | 'printers' | 'sites' | 'reports' | 'managers' | 'activity';
 const PAGES: { id: Page; label: string; adminOnly?: boolean }[] = [
   { id: 'products', label: 'Products & prices' },
   { id: 'options', label: 'Options & notes' },
@@ -21,6 +22,7 @@ const PAGES: { id: Page; label: string; adminOnly?: boolean }[] = [
   { id: 'import', label: 'Import from Tevalis' },
   { id: 'indicater', label: 'IndiCater' },
   { id: 'workforce', label: 'Workforce clocking' },
+  { id: 'leat', label: 'Leat' },
   { id: 'staff', label: 'Staff' },
   { id: 'devices', label: 'Tills & screens' },
   { id: 'printers', label: 'Printers' },
@@ -86,6 +88,7 @@ export function Admin() {
           {page === 'layouts' && <Layouts {...props} />}
           {page === 'indicater' && <Integrations {...props} />}
           {page === 'workforce' && <WorkforcePage {...props} />}
+          {page === 'leat' && <LeatPage {...props} />}
           {page === 'tables' && <FloorPlan {...props} />}
           {page === 'reports' && <Reports {...props} />}
           {page === 'sites' && <Sites {...props} onSaved={refresh} />}

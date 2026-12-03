@@ -5,6 +5,8 @@ import { withTx, type ActorContext } from '../db/pool.js';
 import { roleAtLeast } from '../auth.js';
 import { HttpError } from '../lib/errors.js';
 import type { Dojo } from '../payments/dojo.js';
+import type { Leat } from '../integrations/leat.js';
+import { leatRefund } from './leat.js';
 
 const Uuid = z.uuid();
 const Refund = z.object({
@@ -24,11 +26,13 @@ const Refund = z.object({
 export function refundRoutes(app: FastifyInstance, opts: {
   pool: pg.Pool;
   dojo: Dojo | null;
+  leat?: Leat | null;
   ctxOf: (req: FastifyRequest) => ActorContext;
   loadOrder: (c: pg.PoolClient, id: string) => Promise<unknown>;
   managerFor: (c: pg.PoolClient, req: FastifyRequest, pin: string | undefined) => Promise<number>;
 }) {
   const { pool, dojo, ctxOf, loadOrder, managerFor } = opts;
+  const leat = opts.leat ?? null;
 
   const senior = (req: FastifyRequest) => {
     if (!roleAtLeast(req.staff!.role, 'supervisor')) throw new HttpError(403, 'not_allowed', 'Past bills are for supervisors and managers');
@@ -92,6 +96,7 @@ export function refundRoutes(app: FastifyInstance, opts: {
       const age = (await c.query<{ old: boolean }>(`select closed_at < now() - interval '30 days' as old from guest_order where id = $1`, [orderId])).rows[0];
       if (age?.old) throw new HttpError(409, 'too_old', 'Refunds are for bills from the last 30 days. Older bills can be looked up and reprinted only');
       if (p.rows[0].tender === 'card' && !dojo) throw new HttpError(503, 'card_not_configured', 'Card refunds need Dojo to be connected');
+      if ((p.rows[0].tender === 'giftcard' || p.rows[0].tender === 'prepaid') && !leat) throw new HttpError(503, 'leat_not_configured', 'Gift card and prepaid refunds need Leat to be connected');
       const prior = (await c.query<{ id: string; status: string; payment_id: string; amount_pence: number }>(
         `select id, status, payment_id, amount_pence from refund where order_id = $1 and idempotency_key = $2`, [orderId, body.idempotencyKey])).rows[0];
       if (prior) {
@@ -127,6 +132,19 @@ export function refundRoutes(app: FastifyInstance, opts: {
         await withTx(pool, ctx, (c) => c.query(
           `update refund set status = 'failed', detail = $2 where id = $1 and status = 'pending'`, [r.id, msg.slice(0, 200)]));
         notice = `Card refund failed: ${msg}`;
+      }
+    }
+    if ((r.tender === 'giftcard' || r.tender === 'prepaid') && !r.repeat) {
+      // Back onto the same Leat gift card or prepaid balance.
+      try {
+        const tx = await withTx(pool, ctx, (c) => leatRefund(c, leat!, body.paymentId, body.amountPence));
+        await withTx(pool, ctx, (c) => c.query(
+          `update refund set status = 'done', provider_refund_id = $2 where id = $1 and status = 'pending'`, [r.id, tx]));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Leat did not accept the refund';
+        await withTx(pool, ctx, (c) => c.query(
+          `update refund set status = 'failed', detail = $2 where id = $1 and status = 'pending'`, [r.id, msg.slice(0, 200)]));
+        notice = `${r.tender === 'giftcard' ? 'Gift card' : 'Prepaid'} refund failed: ${msg}`;
       }
     }
     return withTx(pool, ctx, async (c) => ({ order: await loadOrder(c, orderId), refundId: r.id, notice }));

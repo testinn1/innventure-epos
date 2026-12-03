@@ -108,6 +108,33 @@ Email receipts stay off until both are set on `epos-api`:
 
 Only a masked address (j***@example.com) is kept with each receipt.
 
+## Leat (loyalty, rewards, vouchers, gift cards, prepaid)
+
+Leat stays off until `LEAT_API_KEY` is set on `epos-api`.
+
+1. In the Leat Business Dashboard go to **Apps › Integrations › Personal Access Tokens**
+   and create a token. Add it yourself in Railway (epos-api › Variables › Raw Editor) as
+   `LEAT_API_KEY` and mark it sealed. Never paste it into chat or email.
+2. Only if Leat gives a different API address for the account, set `LEAT_URL`
+   (default `https://api.leat.com`).
+3. In the back office, **Discounts**: add the discounts rewards and vouchers should give and
+   tick **Leat only** (e.g. "Leat free pint", comp, free item worth up to £6.50; "Leat £5 off").
+   Staff can't give these themselves.
+4. **Leat** page: choose the Leat shop for each site (Leat buttons appear on that site's
+   tills once it's set), then link each Leat reward and voucher promotion to its discount.
+
+Points go to Leat within a minute of a bill being paid (items after discounts; not service
+or tips). A refund takes the points back and re-awards on what's left. Vouchers are locked
+when scanned, used up when the bill is paid, and handed back if the discount is removed. Gift
+card and prepaid payments are taken in Leat before the bill counts them. If Leat doesn't
+answer, the payment shows on the Leat page under **Payments to check** until a manager has
+looked it up in Leat.
+
+To check against a Leat test account before going live: find a guest by card and by email,
+earn points on a bill, use a reward and remove it, use a voucher, pay part of a bill by gift
+card and refund it. The sign of gift card and prepaid amounts (negative = spend) comes from
+Leat's POS guide; confirm it on the test account first.
+
 ## Alcohol and licensed hours
 
 Products marked as alcohol get the Challenge 25 prompt and the licensed-hours block. Running

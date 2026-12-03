@@ -11,6 +11,8 @@ import { discountRoutes } from './discounts.js';
 import { cashRoutes } from './cash.js';
 import { tableRoutes } from './tables.js';
 import { functionRoutes } from './functions.js';
+import { leatRoutes } from './leat.js';
+import type { Leat } from '../integrations/leat.js';
 import type { Mailer } from '../lib/mailer.js';
 import { readBarcode } from '../lib/barcode.js';
 import { queueTickets } from '../print/queue.js';
@@ -73,7 +75,7 @@ function ctxOf(req: FastifyRequest): ActorContext {
   return { siteId: req.device!.siteId, deviceId: req.device!.id, staffId: req.staff!.id };
 }
 
-export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; auth: Auth; dojo: Dojo | null; mailer?: Mailer | null; cardTestMode: boolean; cardCheckSeconds: number; hooks?: { cardSweep?: (idle?: number) => Promise<number> } }) {
+export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; auth: Auth; dojo: Dojo | null; mailer?: Mailer | null; leat?: Leat | null; cardTestMode: boolean; cardCheckSeconds: number; hooks?: { cardSweep?: (idle?: number) => Promise<number> } }) {
   const { pool, auth, dojo } = opts;
   app.addHook('preHandler', auth.staffHook);
 
@@ -106,7 +108,7 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
   async function loadOrder(c: pg.PoolClient, id: string) {
     const o = await c.query(
       `select id, order_type, table_label, covers, status, opened_by, opened_at, closed_at, service_charge_bp, bill_no,
-              allergies, training, licence_override_by, licence_override_reason, age_checked_by,
+              allergies, training, leat_contact_uuid, leat_contact_label, licence_override_by, licence_override_reason, age_checked_by,
               coalesce(server_id, opened_by) as server_id,
               (select display_name from staff where staff.id = coalesce(guest_order.server_id, guest_order.opened_by)) as server_name,
               (select code from site where site.id = guest_order.site_id) || '-' || bill_no as bill_ref,
@@ -139,7 +141,8 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
   }
 
   const cards = cardRoutes(app, { pool, dojo, ctxOf, loadOrder, managerFor });
-  refundRoutes(app, { pool, dojo, ctxOf, loadOrder, managerFor });
+  refundRoutes(app, { pool, dojo, leat: opts.leat ?? null, ctxOf, loadOrder, managerFor });
+  leatRoutes(app, { pool, leat: opts.leat ?? null, ctxOf, loadOrder });
   discountRoutes(app, { pool, auth, ctxOf, loadOrder });
   cashRoutes(app, { pool, auth, ctxOf });
   tableRoutes(app, { pool, ctxOf, loadOrder });
@@ -257,6 +260,8 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
     site: (await pool.query('select code, name, challenge25, service_removal_pin from site where id = $1', [req.device!.siteId])).rows[0],
     training: (await pool.query<{ training: boolean }>('select training from device where id = $1', [req.device!.id])).rows[0]?.training ?? false,
     email: !!opts.mailer,
+    // Leat buttons show only when Leat is connected and this site is linked to a Leat shop.
+    leat: !!opts.leat && !!(await pool.query('select leat_shop_uuid from site where id = $1', [req.device!.siteId])).rows[0]?.leat_shop_uuid,
     card: await withTx(pool, ctxOf(req), async (c) => ({
       // The till shows "Card machine" only when Dojo is connected and this till has a machine.
       available: !!dojo && !!(await c.query(`select dojo_terminal_id from device where id = app_device()`)).rows[0]?.dojo_terminal_id,

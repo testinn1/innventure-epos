@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { adminCall, pounds, when, type Site } from './api';
+import { tenderName } from '../api';
 import { LogoEditor } from './Logo';
 import { Modal, type PageProps, SiteSelect, useAction, useLoad } from './shared';
 
@@ -117,7 +118,7 @@ export function Reports({ sites, onSignedOut }: PageProps) {
           <tr><td>Takings</td><td className="num"><b>{pounds(open.totals.total_pence)}</b></td></tr>
           <tr><td>Bills</td><td className="num">{open.totals.bills}</td></tr>
           <tr><td>Service charge</td><td className="num">{pounds(open.totals.service_pence)}</td></tr>
-          {open.totals.payments.map((p) => <tr key={p.tender}><td>{p.tender === 'card' ? 'Card' : 'Cash'}</td><td className="num">{pounds(p.pence)}</td></tr>)}
+          {open.totals.payments.map((p) => <tr key={p.tender}><td>{tenderName(p.tender)}</td><td className="num">{pounds(p.pence)}</td></tr>)}
           {open.totals.vat.map((v) => <tr key={`${v.code}${v.rate_bp}`}><td>VAT {v.rate_bp / 100}% on {pounds(v.gross_pence)}</td><td className="num">{pounds(v.vat_pence)}</td></tr>)}
           <tr><td>Cash counted / expected</td><td className="num">{pounds(open.cash_counted)} / {pounds(open.cash_expected)}</td></tr>
           {open.variance !== 0 && <tr><td>Cash difference</td><td className="num bo-bad">{pounds(open.variance)} “{open.variance_reason}”</td></tr>}

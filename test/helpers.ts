@@ -21,8 +21,11 @@ export const owner = new pg.Pool({ connectionString: OWNER_URL, max: 2 });
 export const fakeDojo = await startFakeDojo();
 
 let app: FastifyInstance;
+let extraDeps: Parameters<typeof buildApp>[2] = {};
+/** Extra fakes for this test file's app (call before the first getApp). */
+export function useDeps(d: Parameters<typeof buildApp>[2]) { extraDeps = d ?? {}; }
 export async function getApp() {
-  app ??= await buildApp(cfg, pool, { dojo: fakeDojo.dojo });
+  app ??= await buildApp(cfg, pool, { dojo: fakeDojo.dojo, ...extraDeps });
   return app;
 }
 
