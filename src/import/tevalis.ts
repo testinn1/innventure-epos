@@ -134,8 +134,8 @@ export function buildPlan(csvText: string): Plan {
         else { barcodeUsed.set(bc, code); products.get(code)!.barcode = bc; }
       }
       itemKey.set(code, key);
-      if (!isMaster) once(`nomaster:${code}`, { kind: 'No master price', plu: String(code), name: display, detail: 'Not in the Innventure price group; master price set to £0, site prices kept' });
-      else if (pence(r.GrossSellPrice ?? '0') === 0 && type !== 'Accommodation') once(`zero:${code}`, { kind: 'Zero master price', plu: String(code), name: display, detail: 'Master price is £0; sites without their own price will sell it free' });
+      // A £0 price is fine. A site with its own price sells at that; any other site that lists
+      // the item sells at the Innventure price (the master price).
     }
     if (!isMaster) {
       const site = SITE_GROUPS[r.PriceGroup ?? ''];

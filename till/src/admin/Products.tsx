@@ -224,7 +224,7 @@ export function ImportPage({ onSignedOut }: PageProps) {
     <section>
       <div className="bo-head"><h1>Import from Tevalis</h1></div>
       <div className="bo-card">
-        <p>In Tevalis, export <strong>Product Bulk Update</strong> for the Innventure package, then choose the file here. You will see what will change before anything is saved.</p>
+        <p>In Tevalis, export <strong>Product Bulk Update</strong> for the Innventure package, then choose the file here. You will see what will change before anything is saved. Sites with their own price in Tevalis keep it; every other site sells at the Innventure price. £0 prices are kept as they are.</p>
         <label className="bo-file"><input type="file" accept=".csv,text/csv" onChange={(e) => pick(e.target.files?.[0])} />{fileName || 'Choose the export file'}</label>
         {act.busy && <p className="bo-muted">Working…</p>}
         {act.error && <div className="bo-error">{act.error}</div>}

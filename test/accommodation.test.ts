@@ -119,4 +119,21 @@ describe('accommodation elsewhere', () => {
     expect(plan.products.find((p) => p.plu === 399213)).toMatchObject({ accommodation: true, openPrice: false, masterPence: 2000 });
     expect(plan.issues.filter((i) => i.kind === 'Zero master price')).toHaveLength(0);
   });
+
+  it('keeps £0 prices without warning, and sites without their own price use the Innventure price', () => {
+    const head = 'ProductID,ProductType,ProductGroup,ProductName,PriceGroup,VATRate,Measure,GrossSellPrice,PLU,ServiceChargeExempt,AllowDiscount';
+    const csv = [head,
+      '500,Food,Large Plates,Pie,Innventure,20%,Each,15.0000,"""50013""",False,True',
+      '500,Food,Large Plates,Pie,Rusty Gun,20%,Each,16.0000,"""50013""",,',
+      '500,Food,Large Plates,Pie,Foresters,20%,Each,15.0000,"""50013""",,',
+      '501,Food,Breakfast,Eggs on Toast Hotel,Innventure,20%,Each,0.0000,"""50113""",False,True',
+      '501,Food,Breakfast,Eggs on Toast Hotel,Broadway,20%,Each,0.0000,"""50113""",,'].join('\n');
+    const plan = buildPlan(csv);
+    expect(plan.issues).toHaveLength(0);
+    expect(plan.products.find((p) => p.plu === 50113)).toMatchObject({ masterPence: 0 });
+    expect(plan.sitePrices).toEqual(expect.arrayContaining([
+      { site: 'RUSTY', plu: 50013, pence: 1600 }, { site: 'FOREST', plu: 50013, pence: 1500 }, { site: 'BWAY', plu: 50113, pence: 0 }]));
+    expect(plan.summary.siteOverrides).toBe(1); // only the Rusty Gun has its own price
+  });
 });
+
