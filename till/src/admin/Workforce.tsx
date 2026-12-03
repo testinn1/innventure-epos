@@ -84,7 +84,7 @@ export function WorkforcePage({ onSignedOut }: PageProps) {
       </table>
 
       <h2>Demand data for scheduling</h2>
-      <p className="bo-muted">Every 5 minutes each linked site sends Workforce four 15-minute figures: <b>sales</b> (£ ex VAT, after discounts, when each item was rung in), <b>covers</b> (table bills, when opened), <b>plates</b> (food items) and <b>glasses</b> (drinks items). Training bills and voids are left out. They appear in Workforce as data streams named "EPOS &lt;site&gt;: …" on the site's location, ready for rostering ratios and forecasts. The token needs the <b>datastream</b> scope too.</p>
+      <p className="bo-muted">Every 5 minutes each linked site sends Workforce four 15-minute figures: <b>sales</b> (£ ex VAT, after discounts, when each item was rung in), <b>covers</b> (table bills, when opened), <b>plates</b> (each plate or side is 1: food items, plus options ticked as a Side) and <b>glasses</b> (each glass, bottle or pint is 1). Override a product under Products › Counts for scheduling. Training bills and voids are left out. They appear in Workforce as data streams named "EPOS &lt;site&gt;: …" on the site's location, ready for rostering ratios and forecasts. The token needs the <b>datastream</b> scope too.</p>
       <Backfill busy={act.busy} disabled={!d?.connected} onRun={(days) => act.run(async () => {
         const r = await adminCall<{ queued: number }>('POST', '/workforce/demand/backfill', { days });
         setNote(`${r.queued} past site-days queued. They go a fortnight at a time, every 5 minutes.`); st.reload();

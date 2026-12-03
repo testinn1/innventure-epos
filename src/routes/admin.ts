@@ -226,7 +226,7 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
     return asAdmin(req, async (c) => {
       const p = (await c.query(
         `select p.id, p.plu, p.name, p.category, p.measure, p.default_course as course, p.station, p.master_price_pence,
-                p.service_charge_exempt, p.sold_by_weight, p.active, vc.code as vat, p.alcohol,
+                p.service_charge_exempt, p.sold_by_weight, p.active, vc.code as vat, p.alcohol, p.demand_count,
                 (select code from vat_code where id = p.takeaway_vat_code_id) as takeaway_vat,
                 coalesce((select array_agg(group_id order by sort, group_id) from product_modifier_group where product_id = p.id), '{}') as modifier_groups
            from product p join vat_code vc on vc.id = p.vat_code_id where p.plu = $1`, [plu])).rows[0];
@@ -251,6 +251,7 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
     serviceChargeExempt: z.boolean().default(false), active: z.boolean().default(true),
     alcohol: z.boolean().optional(),
     takeawayVat: z.enum(['STD', 'ZERO', 'NA', 'RED']).nullable().optional(),
+    demandCount: z.enum(['auto', 'plate', 'glass', 'none']).optional(),
     modifierGroups: z.array(z.number().int().positive()).max(10).optional(),
   }).strict();
 
@@ -261,6 +262,7 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
                             takeaway_vat_code_id = case when $3 then (select id from vat_code where code = $4) else takeaway_vat_code_id end
                       where plu = $1`, [plu, b.alcohol ?? null, b.takeawayVat !== undefined, b.takeawayVat ?? null]);
     }
+    if (b.demandCount !== undefined) await c.query(`update product set demand_count = $2 where plu = $1`, [plu, b.demandCount]);
     if (b.modifierGroups !== undefined) {
       const id = (await c.query<{ id: string }>(`select id from product where plu = $1`, [plu])).rows[0]!.id;
       await c.query(`delete from product_modifier_group where product_id = $1 and not (group_id = any($2::int[]))`, [id, b.modifierGroups]);
@@ -995,7 +997,7 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
   app.get('/v1/admin/modifiers', async (req) => asAdmin(req, async (c) => ({
     groups: (await c.query(
       `select g.id, g.name, g.min_choices, g.max_choices, g.active,
-              coalesce((select json_agg(json_build_object('id', o.id, 'name', o.name, 'price_pence', o.price_pence, 'active', o.active) order by o.sort, o.id)
+              coalesce((select json_agg(json_build_object('id', o.id, 'name', o.name, 'price_pence', o.price_pence, 'active', o.active, 'is_side', o.is_side) order by o.sort, o.id)
                           from modifier_option o where o.group_id = g.id), '[]') as options,
               coalesce((select json_agg(json_build_object('plu', p.plu, 'name', p.name) order by p.name)
                           from product_modifier_group pmg join product p on p.id = pmg.product_id where pmg.group_id = g.id), '[]') as products
@@ -1007,17 +1009,17 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
     name: z.string().trim().min(1).max(60),
     minChoices: z.number().int().min(0).max(10), maxChoices: z.number().int().min(1).max(10),
     active: z.boolean().default(true),
-    options: z.array(z.object({ id: z.number().int().positive().optional(), name: z.string().trim().min(1).max(60), pricePence: z.number().int().min(0).max(100000), active: z.boolean().default(true) }).strict()).max(40),
+    options: z.array(z.object({ id: z.number().int().positive().optional(), name: z.string().trim().min(1).max(60), pricePence: z.number().int().min(0).max(100000), active: z.boolean().default(true), isSide: z.boolean().default(false) }).strict()).max(40),
     plus: z.array(z.number().int().positive()).max(2000),
   }).strict().refine((g) => g.maxChoices >= g.minChoices, 'the most choices cannot be fewer than the least');
 
   async function saveGroup(c: pg.PoolClient, id: number, b: z.infer<typeof GroupBody>) {
     for (const [i, o] of b.options.entries()) {
       if (o.id) {
-        const r = await c.query(`update modifier_option set name = $3, price_pence = $4, active = $5, sort = $6 where id = $1 and group_id = $2`, [o.id, id, o.name, o.pricePence, o.active, i]);
+        const r = await c.query(`update modifier_option set name = $3, price_pence = $4, active = $5, sort = $6, is_side = $7 where id = $1 and group_id = $2`, [o.id, id, o.name, o.pricePence, o.active, i, o.isSide]);
         if (!r.rowCount) throw new HttpError(404, 'not_found', 'That option is not in this group');
       } else {
-        await c.query(`insert into modifier_option (group_id, name, price_pence, active, sort) values ($1, $2, $3, $4, $5)`, [id, o.name, o.pricePence, o.active, i]);
+        await c.query(`insert into modifier_option (group_id, name, price_pence, active, sort, is_side) values ($1, $2, $3, $4, $5, $6)`, [id, o.name, o.pricePence, o.active, i, o.isSide]);
       }
     }
     const products = (await c.query<{ id: string; plu: number }>(`select id, plu from product where plu = any($1::int[])`, [b.plus])).rows;

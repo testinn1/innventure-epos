@@ -4,7 +4,7 @@ import { Modal, type PageProps, SiteSelect, useAction, useLoad } from './shared'
 
 interface Group {
   id: number; name: string; min_choices: number; max_choices: number; active: boolean;
-  options: { id: number; name: string; price_pence: number; active: boolean }[];
+  options: { id: number; name: string; price_pence: number; active: boolean; is_side?: boolean }[];
   products: { plu: number; name: string }[];
 }
 interface Note { id: number; applies_to: string; text: string; sort: number; active: boolean }
@@ -61,8 +61,8 @@ function EditGroup({ group: g, onSaved, onClose, onSignedOut }: { group: Group |
   const [required, setRequired] = useState((g?.min_choices ?? 1) > 0);
   const [max, setMax] = useState(String(g?.max_choices ?? 1));
   const [active, setActive] = useState(g?.active ?? true);
-  const [options, setOptions] = useState(g?.options.map((o) => ({ id: o.id as number | undefined, name: o.name, price: (o.price_pence / 100).toFixed(2), active: o.active }))
-    ?? [{ id: undefined, name: '', price: '0.00', active: true }]);
+  const [options, setOptions] = useState(g?.options.map((o) => ({ id: o.id as number | undefined, name: o.name, price: (o.price_pence / 100).toFixed(2), active: o.active, side: !!o.is_side }))
+    ?? [{ id: undefined, name: '', price: '0.00', active: true, side: false }]);
   const [plus, setPlus] = useState((g?.products ?? []).map((p) => p.plu).join(', '));
   const set = (i: number, patch: Partial<(typeof options)[number]>) => setOptions((os) => os.map((o, j) => (j === i ? { ...o, ...patch } : o)));
   return (
@@ -74,7 +74,7 @@ function EditGroup({ group: g, onSaved, onClose, onSignedOut }: { group: Group |
         const opts = options.filter((o) => o.name.trim()).map((o) => {
           const p = toPence(o.price);
           if (p === null) throw new Error(`Check the price for ${o.name}`);
-          return { ...(o.id ? { id: o.id } : {}), name: o.name.trim(), pricePence: p, active: o.active };
+          return { ...(o.id ? { id: o.id } : {}), name: o.name.trim(), pricePence: p, active: o.active, isSide: o.side };
         });
         const body = { name, minChoices: required ? 1 : 0, maxChoices: maxN, active, options: opts, plus: [...new Set(list)] };
         if (g) await adminCall('POST', `/modifiers/${g.id}`, body); else await adminCall('POST', '/modifiers', body);
@@ -90,9 +90,10 @@ function EditGroup({ group: g, onSaved, onClose, onSignedOut }: { group: Group |
             <input value={o.name} maxLength={60} placeholder="Option" onChange={(e) => set(i, { name: e.target.value })} />
             <input value={o.price} inputMode="decimal" style={{ width: 90 }} onChange={(e) => set(i, { price: e.target.value })} />
             <label className="bo-check"><input type="checkbox" checked={o.active} onChange={(e) => set(i, { active: e.target.checked })} /> On</label>
+            <label className="bo-check" title="Counts as 1 plate for Workforce scheduling"><input type="checkbox" checked={o.side} onChange={(e) => set(i, { side: e.target.checked })} /> Side</label>
           </div>
         ))}
-        <button type="button" className="bo-btn small" onClick={() => setOptions((os) => [...os, { id: undefined, name: '', price: '0.00', active: true }])}>Add option</button>
+        <button type="button" className="bo-btn small" onClick={() => setOptions((os) => [...os, { id: undefined, name: '', price: '0.00', active: true, side: false }])}>Add option</button>
         <label>On these items (PLUs)<textarea rows={3} value={plus} onChange={(e) => setPlus(e.target.value)} placeholder="e.g. 237713, 237714" /></label>
         <label className="bo-check"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> In use on the tills</label>
         <div className="bo-actions"><button type="button" className="bo-btn" onClick={onClose}>Cancel</button><button className="bo-btn primary" disabled={act.busy}>Save</button></div>

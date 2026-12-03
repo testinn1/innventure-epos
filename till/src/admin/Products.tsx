@@ -70,7 +70,7 @@ export function Products({ sites, onSignedOut }: PageProps) {
 interface Detail {
   product: { plu: number; name: string; category: string | null; measure: string | null; course: string; station: string;
     master_price_pence: number; service_charge_exempt: boolean; sold_by_weight: boolean; active: boolean; vat: string;
-    alcohol?: boolean; takeaway_vat?: string | null; modifier_groups?: number[] };
+    alcohol?: boolean; takeaway_vat?: string | null; modifier_groups?: number[]; demand_count?: string };
   sites: { id: number; code: string; name: string; available: boolean | null; price_pence: number | null }[];
   history: { at: string; event: string; site_id: number | null; data: Record<string, unknown>; by: string | null }[];
 }
@@ -83,8 +83,8 @@ function ProductEditor({ plu, onClose, onSignedOut }: { plu: number | null; onCl
   const [form, setForm] = useState<Record<string, string | boolean> | null>(null);
   const p = detail.data?.product;
   const f = form ?? (p ? { plu: String(p.plu), name: p.name, category: p.category ?? '', measure: p.measure ?? '', vat: p.vat, course: p.course, station: p.station,
-    master: (p.master_price_pence / 100).toFixed(2), exempt: p.service_charge_exempt, active: p.active, alcohol: !!p.alcohol, takeaway: p.takeaway_vat ?? '' }
-    : plu === null ? { plu: '', name: '', category: '', measure: '', vat: 'STD', course: 'large', station: 'kitchen', master: '', exempt: false, active: true, alcohol: false, takeaway: '' } : null);
+    master: (p.master_price_pence / 100).toFixed(2), exempt: p.service_charge_exempt, active: p.active, alcohol: !!p.alcohol, takeaway: p.takeaway_vat ?? '', demand: p.demand_count ?? 'auto' }
+    : plu === null ? { plu: '', name: '', category: '', measure: '', vat: 'STD', course: 'large', station: 'kitchen', master: '', exempt: false, active: true, alcohol: false, takeaway: '', demand: 'auto' } : null);
   const chosen = mods ?? p?.modifier_groups ?? [];
   if (!f) return <Modal title="Loading…" onClose={onClose}><div /></Modal>;
   const set = (k: string, v: string | boolean) => setForm({ ...f, [k]: v });
@@ -94,7 +94,7 @@ function ProductEditor({ plu, onClose, onSignedOut }: { plu: number | null; onCl
     if (master === null) throw new Error('Enter a price like 12.50');
     const body = { name: f.name, category: f.category || null, measure: f.measure || null, vat: f.vat, course: f.course, station: f.station,
       masterPricePence: master, serviceChargeExempt: f.exempt, active: f.active,
-      alcohol: Boolean(f.alcohol), takeawayVat: f.takeaway ? String(f.takeaway) : null, modifierGroups: chosen };
+      alcohol: Boolean(f.alcohol), takeawayVat: f.takeaway ? String(f.takeaway) : null, modifierGroups: chosen, demandCount: String(f.demand ?? 'auto') };
     if (plu === null) await adminCall('POST', '/products', { ...body, plu: Number(f.plu) });
     else await adminCall('POST', `/products/${plu}`, body);
     onClose();
@@ -119,6 +119,9 @@ function ProductEditor({ plu, onClose, onSignedOut }: { plu: number | null; onCl
         <label className="check"><input type="checkbox" checked={Boolean(f.alcohol)} onChange={(e) => set('alcohol', e.target.checked)} />Alcohol (Challenge 25, licensed hours)</label>
         <label>VAT when taken away<select value={String(f.takeaway)} onChange={(e) => set('takeaway', e.target.value)}>
           <option value="">Same as eaten in</option><option value="ZERO">Zero rated (cold food and drink)</option><option value="STD">Standard 20%</option><option value="NA">Not applicable</option></select></label>
+        <label>Counts for scheduling<select value={String(f.demand ?? 'auto')} onChange={(e) => set('demand', e.target.value)}>
+          <option value="auto">From the course (food = plate, drinks = glass)</option><option value="plate">1 plate each</option>
+          <option value="glass">1 glass each</option><option value="none">Not counted</option></select></label>
         {(groups.data?.groups.filter((g) => g.active || chosen.includes(g.id)).length ?? 0) > 0 && <div className="wide">
           <div className="bo-muted">Options when added on the till</div>
           {groups.data!.groups.filter((g) => g.active || chosen.includes(g.id)).map((g) => (

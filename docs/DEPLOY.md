@@ -109,6 +109,13 @@ Workforce has something to forecast from. In Workforce, set the rostering ratios
 stream (e.g. covers per server, plates per chef) under the location's data stream settings.
 Only the "sales" type shows on Workforce's weekly planner.
 
+What counts: each plate, side and glass/bottle/pint is 1. Food items (small plates, large
+plates, desserts, sides) count as plates and drinks items as glasses by default. On a
+product, **Counts for scheduling** overrides that (e.g. set "Cous Cous Side", "Mushy Peas" and
+"Wholegrain Mustard Mash" from the old Modifiers group to *1 plate each*; crisps stay not
+counted). In **Options & notes**, tick **Side** on options such as "Extra chips" so each one
+chosen counts as a plate.
+
 ## Email receipts
 
 Email receipts stay off until both are set on `epos-api`:

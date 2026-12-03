@@ -172,6 +172,32 @@ describe('demand data for scheduling', () => {
     expect(statPosts.length).toBe(n + 1);
   });
 
+  it('counts each plate, side and glass as 1, with sides from options and products set by a manager', async () => {
+    const OCB = 'OCB'; // a site with nothing else on it today
+    const fish = (await owner.query(`select id from product where plu = $1`, [FISH])).rows[0].id;
+    const g = (await owner.query(`insert into modifier_group (name, min_choices, max_choices) values ('Fish extras', 0, 2) returning id`)).rows[0].id;
+    const chips = (await owner.query(`insert into modifier_option (group_id, name, price_pence, is_side) values ($1, 'Extra chips', 250, true) returning id`, [g])).rows[0].id;
+    const sauce = (await owner.query(`insert into modifier_option (group_id, name, price_pence) values ($1, 'Curry sauce', 150) returning id`, [g])).rows[0].id;
+    await owner.query(`insert into product_modifier_group (product_id, group_id) values ($1, $2)`, [fish, g]);
+    await owner.query(`update product set demand_count = 'none' where plu = $1`, [COKE]);
+    try {
+      const dev = await device(OCB);
+      const person = await staff(OCB, 'team');
+      const a = await getApp();
+      const session = (await a.inject({ method: 'POST', url: '/v1/auth/pin', headers: { 'x-device-token': dev.token }, payload: { pin: person.pin } })).json().session;
+      const call = (url: string, payload?: object) => a.inject({ method: 'POST', url, headers: { 'x-device-token': dev.token, authorization: `Bearer ${session}` }, payload });
+      const o = (await call('/v1/orders', { orderType: 'bar' })).json();
+      await call(`/v1/orders/${o.id}/lines`, { idempotencyKey: key(), plu: FISH, qty: 2, modifierIds: [chips, sauce] });
+      await call(`/v1/orders/${o.id}/lines`, { idempotencyKey: key(), plu: COKE, qty: 2 });
+      const day = (await owner.query(`select to_char(added_at at time zone 'Europe/London', 'YYYY-MM-DD') as d, date_bin('15 minutes', added_at, '2000-01-01') as t from order_line where order_id = $1 limit 1`, [o.id])).rows[0];
+      const mine = (await owner.query(`select plates, glasses from workforce_demand((select id from site where code = $1), $2::date) where at = $3`, [OCB, day.d, day.t])).rows[0];
+      expect(Number(mine.plates)).toBe(4); // 2 fish + 2 extra chips; the sauce is not a side
+      expect(Number(mine.glasses)).toBe(0); // Coke set to not counted
+    } finally {
+      await owner.query(`update product set demand_count = 'auto' where plu = $1`, [COKE]);
+    }
+  });
+
   it('sends history when asked, a fortnight at a time, and moves the streams if the location changes', async () => {
     await owner.query(`insert into workforce_demand_day (site_id, day) select id, d::date from site, generate_series(current_date - 30, current_date - 2, interval '1 day') d where code = $1 on conflict (site_id, day) do update set hash = null`, [SITE]);
     const before = statPosts.length;
