@@ -20,12 +20,13 @@ const DRINK_WORDS = /draught|lager|ale|cider|bottle|beer|wine|red|white|rose|ros
  * what the site sells, review, then save as an ordinary layout. Prices and products are not changed,
  * except that a missing item can be added as a new product from here.
  */
-export function MenuImport({ sites, onMade, onBack, onSignedOut }: {
+export function MenuImport({ sites, onMade, onBack, onSignedOut, into }: {
   sites: { code: string; name: string }[]; onMade: (id: number) => void; onBack: () => void; onSignedOut: () => void;
+  into?: { id: number; name: string };   // fill this layout (its pages are replaced) instead of making a new one
 }) {
   const act = useAction(onSignedOut);
   const [site, setSite] = useState(sites[0]?.code ?? '');
-  const [name, setName] = useState('');
+  const [name, setName] = useState(into?.name ?? '');
   const [text, setText] = useState('');
   const [fileNote, setFileNote] = useState<string | null>(null);
   const [secs, setSecs] = useState<Sec[] | null>(null);
@@ -76,7 +77,8 @@ export function MenuImport({ sites, onMade, onBack, onSignedOut }: {
     if (!ps.length) throw new Error('Nothing ticked to put on the layout.');
     if (ps.length > 20) throw new Error(`That makes ${ps.length} pages; a layout holds 20. Use a bigger grid or untick some sections.`);
     if (name.trim().length < 2) throw new Error('Give the layout a name.');
-    const l = await adminCall<{ id: number }>('POST', '/layouts', { name: name.trim() });
+    if (into && !confirm(`This replaces every page of ${into.name} with the menu. Carry on?`)) return;
+    const l = into ?? await adminCall<{ id: number }>('POST', '/layouts', { name: name.trim() });
     await adminCall('POST', `/layouts/${l.id}`, { name: name.trim(), cols: grid.cols, rows: grid.rows, pages: ps });
     onMade(l.id);
   });
@@ -87,7 +89,7 @@ export function MenuImport({ sites, onMade, onBack, onSignedOut }: {
   return (
     <section>
       <div className="bo-head">
-        <h1><button className="bo-link" onClick={onBack}>Till layouts</button> / From a menu</h1>
+        <h1><button className="bo-link" onClick={onBack}>{into ? into.name : 'Till layouts'}</button> / From a menu</h1>
         {secs && <button className="bo-btn primary" disabled={act.busy} onClick={build}>Build layout</button>}
       </div>
       {act.error && <div className="bo-error">{act.error}</div>}

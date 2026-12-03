@@ -23,7 +23,7 @@ export function Layouts({ sites, onSignedOut }: PageProps) {
 
   if (fromMenu) return <MenuImport sites={siteList.data?.sites ?? []} onSignedOut={onSignedOut} onBack={() => setFromMenu(false)}
     onMade={(id) => { setFromMenu(false); setOpen(id); }} />;
-  if (open) return <Editor id={open} onSignedOut={onSignedOut} onBack={() => { setOpen(null); list.reload(); }} />;
+  if (open) return <Editor id={open} sites={siteList.data?.sites ?? []} onSignedOut={onSignedOut} onBack={() => { setOpen(null); list.reload(); }} />;
 
   return (
     <section>
@@ -87,8 +87,10 @@ function NewLayout({ layouts, sites, onMade, onClose, onSignedOut }: {
   );
 }
 
-function Editor({ id, onBack, onSignedOut }: { id: number; onBack: () => void; onSignedOut: () => void }) {
+function Editor({ id, sites, onBack, onSignedOut }: { id: number; sites: { code: string; name: string }[]; onBack: () => void; onSignedOut: () => void }) {
   const act = useAction(onSignedOut);
+  const [fromMenu, setFromMenu] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
   const [l, setL] = useState<Layout | null>(null);
   const [page, setPage] = useState(0);
   const [cell, setCell] = useState<number | null>(null);
@@ -96,7 +98,9 @@ function Editor({ id, onBack, onSignedOut }: { id: number; onBack: () => void; o
   const [note, setNote] = useState<string | null>(null);
   const [dragFrom, setDragFrom] = useState<number | null>(null);
 
-  useEffect(() => { act.run(async () => setL(await adminCall<Layout>('GET', `/layouts/${id}`))); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [id]);
+  useEffect(() => { act.run(async () => setL(await adminCall<Layout>('GET', `/layouts/${id}`))); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [id, reloadKey]);
+  if (fromMenu && l) return <MenuImport sites={sites} into={{ id, name: l.name }} onSignedOut={onSignedOut} onBack={() => setFromMenu(false)}
+    onMade={() => { setFromMenu(false); setDirty(false); setPage(0); setCell(null); setReloadKey((k) => k + 1); }} />;
   if (!l) return <section><button className="bo-btn" onClick={onBack}>Back</button>{act.error && <div className="bo-error">{act.error}</div>}</section>;
 
   const p = l.pages[page];
@@ -126,7 +130,7 @@ function Editor({ id, onBack, onSignedOut }: { id: number; onBack: () => void; o
     <section>
       <div className="bo-head">
         <h1><button className="bo-link" onClick={() => (!dirty || confirm('Leave without saving?')) && onBack()}>Till layouts</button> / {l.name}</h1>
-        <button className="bo-btn primary" disabled={act.busy || !dirty} onClick={save}>Save layout</button>
+        <span className="bo-head-actions"><button className="bo-btn" disabled={act.busy} onClick={() => (!dirty || confirm('Leave without saving?')) && setFromMenu(true)}>Fill from a menu</button> <button className="bo-btn primary" disabled={act.busy || !dirty} onClick={save}>Save layout</button></span>
       </div>
       {act.error && <div className="bo-error">{act.error}</div>}
       {note && <div className="bo-card ok">{note}</div>}
