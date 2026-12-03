@@ -70,7 +70,14 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo |
   const tillDir = join(import.meta.dirname, '..', 'till', 'dist');
   const serveTill = existsSync(join(tillDir, 'index.html'));
   if (serveTill) {
-    await app.register(fastifyStatic, { root: tillDir, index: ['index.html'], dotfiles: 'deny', maxAge: '1h', immutable: false });
+    // The page itself is always checked for a new version; the files it loads have their
+    // content hash in the name, so they can be kept for good.
+    await app.register(fastifyStatic, {
+      root: tillDir, index: ['index.html'], dotfiles: 'deny', cacheControl: false,
+      setHeaders: (res, path) => {
+        res.header('cache-control', /[\\/]assets[\\/]/.test(path) ? 'public, max-age=31536000, immutable' : 'no-cache');
+      },
+    });
   }
   app.setNotFoundHandler((req, reply) => {
     if (serveTill && req.method === 'GET' && !req.url.startsWith('/v1/')) {
