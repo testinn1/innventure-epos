@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  api, canApprove, COURSES, courseLabel, money, notesFor, printWarning, tableName,
+  api, canApprove, COURSES, courseLabel, money, notesFor, PAID_VIA, printWarning, tableName,
   type PrinterStatus, type ItemLimit, type Menu, type ModifierGroup,
   type Course, type FoodCourse, type Line, type Me, type MenuItem, type Order, type OrderSummary,
 } from './api';
@@ -56,11 +56,13 @@ type Modal =
   | { kind: 'licence'; item: MenuItem; extra: Extra }
   | { kind: 'email'; orderId: string }
   | { kind: 'leat' }
+  | { kind: 'openprice'; item: MenuItem }
+  | { kind: 'elsewhere' }
   | { kind: 'leatpay' }
   | null;
 
 /** What else goes with an item when it is added: chosen options, or a typed weight. */
-interface Extra { mods?: number[]; grams?: number }
+interface Extra { mods?: number[]; grams?: number; pricePence?: number; note?: string }
 
 interface Tile { key: string; name: string; items: MenuItem[] }
 
@@ -179,6 +181,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
     const lim = limitOf(item.plu);
     if (lim && (lim.remaining === null || lim.remaining === 0)) { setToast(`${item.name} is sold out`); return; }
     if (item.sold_by_weight && !extra.grams) { setModal({ kind: 'weigh', item }); return; }
+    if (item.open_price && !extra.pricePence) { setModal({ kind: 'openprice', item }); return; }
     if (item.modifier_groups?.length && !extra.mods) { setModal({ kind: 'options', item }); return; }
     if (!passed.allergy && order?.allergies?.length) {
       const hit = containsAny(item, order.allergies);
@@ -192,7 +195,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   };
   const addTo = async (current: OrderT | null, item: MenuItem, extra: Extra) => {
     const o = current ?? await api.open('bar');
-    setOrder(await api.addLine(o.id, item.plu, 1, undefined, extra.grams, extra.mods));
+    setOrder(await api.addLine(o.id, item.plu, 1, extra.note, extra.grams, extra.mods, extra.pricePence));
     setModal(null);
     refreshOrders();
     if (limitOf(item.plu)) refreshLimits();
@@ -298,7 +301,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
             t.items.length === 1 ? (
               <button key={t.key} className={`product ${soldOut(limitOf(t.items[0]!.plu)) ? 'soldout' : ''}`} disabled={busy || order?.status === 'closed'} onClick={() => add(t.items[0]!)}>
                 <span className="pname">{t.items[0]!.name}</span>
-                <span className="pprice">{money(t.items[0]!.price_pence)}<LimitTag limit={limitOf(t.items[0]!.plu)} /></span>
+                <span className="pprice">{t.items[0]!.open_price ? "Type price" : money(t.items[0]!.price_pence)}<LimitTag limit={limitOf(t.items[0]!.plu)} /></span>
               </button>
             ) : (
               <button key={t.key} className="product sizes" disabled={busy || order?.status === 'closed'} onClick={() => setSizes(t)}>
@@ -365,7 +368,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
               {sizes.items.map((i) => (
                 <button key={i.plu} className={`size ${soldOut(limitOf(i.plu)) ? 'soldout' : ''}`} disabled={busy} onClick={() => { setSizes(null); add(i); }}>
                   <span className="size-name">{i.measure ?? i.name}</span>
-                  <span className="pprice">{money(i.price_pence)}{i.sold_by_weight ? '/kg' : ''}<LimitTag limit={limitOf(i.plu)} /></span>
+                  <span className="pprice">{i.open_price ? "Type price" : money(i.price_pence)}{i.sold_by_weight ? '/kg' : ''}<LimitTag limit={limitOf(i.plu)} /></span>
                 </button>
               ))}
             </div>
@@ -425,6 +428,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
       {modal?.kind === 'pay' && order && <Pay remaining={split ? Math.min(split.amount, remaining) : remaining} card={me.training ? undefined : me.card} error={modalError}
         onCancel={() => { setSplit(null); setModal(null); }} onSplit={order.status === 'open' && remaining > 0 && !split ? () => setModal({ kind: 'split' }) : undefined}
         onLeat={me.leat && !order.training ? () => setModal({ kind: 'leatpay' }) : undefined}
+        onElsewhere={!order.training && (order.elsewhere_left_pence ?? 0) > 0 ? () => setModal({ kind: 'elsewhere' }) : undefined}
         onCard={(amountPence) => runInModal(async () => {
           const r = await api.cardStart(order.id, amountPence);
           setModal({ kind: 'card', attempt: r.attempt });
@@ -468,6 +472,10 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         onApproved={(o) => run(() => afterPayment(o, 0))}
         onBack={() => setModal({ kind: 'pay' })} />}
 
+      {modal?.kind === 'openprice' && <OpenPrice item={modal.item} error={modalError} onCancel={() => setModal(null)}
+        onAdd={(pricePence, note) => add(modal.item, { pricePence, note })} />}
+      {modal?.kind === 'elsewhere' && order && <PaidElsewhere me={me} order={order} error={modalError} onCancel={() => setModal({ kind: 'pay' })}
+        onPay={(p) => runInModal(async () => { const o = await api.payElsewhere(order.id, p); await afterPayment(o, 0); })} />}
       {modal?.kind === 'leat' && order && <LeatPanel order={order} onOrder={(o) => { setOrder(o); refreshOrders(); }} onClose={() => setModal(null)} />}
       {modal?.kind === 'leatpay' && order && <LeatPay order={order} amount={split ? Math.min(split.amount, remaining) : remaining}
         onBack={() => setModal({ kind: 'pay' })} onPaid={(o) => run(() => afterPayment(o, 0))} />}
@@ -743,8 +751,8 @@ function NoSale({ me, error, onConfirm, onCancel }: { me: Me; error: string | nu
   return <ReasonThenApproval me={me} error={error} title="Open drawer, no sale" reasons={['Change for float', 'Cash lift', 'Petty cash', 'Till check']} onConfirm={onConfirm} onCancel={onCancel} />;
 }
 
-function Pay({ remaining, card, error, onPay, onCard, onCancel, onSplit, onLeat }: {
-  remaining: number; card?: Me['card']; error: string | null; onCancel: () => void; onSplit?: () => void; onLeat?: () => void;
+function Pay({ remaining, card, error, onPay, onCard, onCancel, onSplit, onLeat, onElsewhere }: {
+  remaining: number; card?: Me['card']; error: string | null; onCancel: () => void; onSplit?: () => void; onLeat?: () => void; onElsewhere?: () => void;
   onPay: (p: { tender: 'cash'; amountPence: number; tenderedPence?: number }) => void;
   onCard: (amountPence: number) => void;
 }) {
@@ -791,6 +799,7 @@ function Pay({ remaining, card, error, onPay, onCard, onCancel, onSplit, onLeat 
         <div className="row-btns">
           {onSplit && <button className="btn wide" onClick={onSplit}>Split the bill</button>}
           {onLeat && <button className="btn wide" onClick={onLeat}>Gift card / prepaid</button>}
+          {onElsewhere && <button className="btn wide" onClick={onElsewhere}>Room paid elsewhere</button>}
           <button className="btn wide" onClick={onCancel}>Back</button>
         </div>
       </div>
@@ -842,7 +851,7 @@ function LayoutGrid({ layout, menu, limits, page, onPage, disabled, onAdd, onSiz
           ) : (
             <button key={pos} className={`product ${soldOut(limits.find((l) => l.plu === item.plu)) ? 'soldout' : ''}`} style={style} disabled={disabled} onClick={() => onAdd(item)}>
               <span className="pname">{b.label ?? item.name}</span>
-              <span className="pprice">{money(item.price_pence)}{item.sold_by_weight ? '/kg' : ''}<LimitTag limit={limits.find((l) => l.plu === item.plu)} /></span>
+              <span className="pprice">{item.open_price ? "Type price" : money(item.price_pence)}{item.sold_by_weight ? '/kg' : ''}<LimitTag limit={limits.find((l) => l.plu === item.plu)} /></span>
             </button>
           );
         })}
@@ -873,5 +882,62 @@ function WeighPad({ item, onAdd, onCancel }: { item: MenuItem; onAdd: (grams: nu
         </div>
       </div>
     </div>
+  );
+}
+
+/** An item whose price is typed in, e.g. a room from eviivo: the amount and a booking reference. */
+function OpenPrice({ item, error, onAdd, onCancel }: { item: MenuItem; error: string | null; onAdd: (pence: number, note: string) => void; onCancel: () => void }) {
+  const [entry, setEntry] = useState('');
+  const [ref, setRef] = useState('');
+  const pence = entry ? Number(entry) : 0;
+  const max = item.open_price_max_pence ?? 0;
+  const ok = pence > 0 && pence <= max && ref.trim().length >= 3;
+  return (
+    <div className="overlay"><div className="dialog">
+      <div className="pin-title">{item.name}</div>
+      {error && <div className="pin-error" role="alert">{error}</div>}
+      <div className="pin-hint">{item.accommodation ? "Type the amount from the guest's eviivo bill." : 'Type the price.'} Up to {money(max)}.</div>
+      <div className="tendered">{money(pence)}</div>
+      <div className="keys small-keys">
+        {['1', '2', '3', '4', '5', '6', '7', '8', '9', '00', '0', '⌫'].map((k) => (
+          <button key={k} className="key" onClick={() => setEntry((e) => (k === '⌫' ? e.slice(0, -1) : (e + k).replace(/^0+/, '').slice(0, 7)))}>{k}</button>
+        ))}
+      </div>
+      <input className="text-input" value={ref} maxLength={60} placeholder={item.accommodation ? 'Booking reference or room' : 'Reference'}
+        onChange={(e) => setRef(e.target.value)} />
+      {pence > max && <div className="pin-error">That is more than {money(max)}. A manager can change the limit in the back office.</div>}
+      <div className="row-btns">
+        <button className="btn wide" onClick={onCancel}>Cancel</button>
+        <button className="btn primary wide" disabled={!ok} onClick={() => onAdd(pence, ref.trim())}>Add {money(pence)}</button>
+      </div>
+    </div></div>
+  );
+}
+
+/** A stay already paid to Booking.com, Expedia, eviivo online or by bank transfer. */
+function PaidElsewhere({ me, order, error, onPay, onCancel }: {
+  me: Me; order: Order; error: string | null; onCancel: () => void;
+  onPay: (p: { amountPence: number; via: string; reference: string; approverPin?: string }) => void;
+}) {
+  const most = Math.min(order.elsewhere_left_pence ?? 0, order.due_pence - order.paid_pence);
+  const [via, setVia] = useState('booking_com');
+  const [ref, setRef] = useState('');
+  const [pin, setPin] = useState<boolean>(false);
+  const body = { amountPence: most, via, reference: ref.trim() };
+  if (pin) return <PinPad title="Supervisor PIN" hint={`Paid elsewhere ${money(most)}: ${ref}`} error={error} onCancel={() => setPin(false)}
+    onSubmit={(p) => onPay({ ...body, approverPin: p })} />;
+  return (
+    <div className="overlay"><div className="dialog">
+      <div className="pin-title">Room paid elsewhere · {money(most)}</div>
+      {error && <div className="pin-error" role="alert">{error}</div>}
+      <div className="pin-hint">For a stay the guest has already paid. No money goes in the till; the sale is still recorded. Covers the accommodation on this bill only. Refunds happen where it was paid.</div>
+      <div className="chips">{PAID_VIA.map((v) => <button key={v.id} className={`chip ${via === v.id ? 'on' : ''}`} onClick={() => setVia(v.id)}>{v.label}</button>)}</div>
+      <input className="text-input" value={ref} maxLength={60} placeholder="Booking reference" onChange={(e) => setRef(e.target.value)} />
+      <div className="row-btns">
+        <button className="btn wide" onClick={onCancel}>Back</button>
+        <button className="btn primary wide" disabled={ref.trim().length < 3 || most <= 0}
+          onClick={() => (canApprove(me.staff.role) ? onPay(body) : setPin(true))}>Record {money(most)}</button>
+      </div>
+    </div></div>
   );
 }

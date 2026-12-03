@@ -227,6 +227,7 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
       const p = (await c.query(
         `select p.id, p.plu, p.name, p.category, p.measure, p.default_course as course, p.station, p.master_price_pence,
                 p.service_charge_exempt, p.sold_by_weight, p.active, vc.code as vat, p.alcohol, p.demand_count,
+                p.open_price, p.open_price_max_pence, p.accommodation,
                 (select code from vat_code where id = p.takeaway_vat_code_id) as takeaway_vat,
                 coalesce((select array_agg(group_id order by sort, group_id) from product_modifier_group where product_id = p.id), '{}') as modifier_groups
            from product p join vat_code vc on vc.id = p.vat_code_id where p.plu = $1`, [plu])).rows[0];
@@ -252,6 +253,9 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
     alcohol: z.boolean().optional(),
     takeawayVat: z.enum(['STD', 'ZERO', 'NA', 'RED']).nullable().optional(),
     demandCount: z.enum(['auto', 'plate', 'glass', 'none']).optional(),
+    openPrice: z.boolean().optional(),
+    openPriceMaxPence: z.number().int().min(1).max(1_000_000).nullable().optional(),
+    accommodation: z.boolean().optional(),
     modifierGroups: z.array(z.number().int().positive()).max(10).optional(),
   }).strict();
 
@@ -263,6 +267,12 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
                       where plu = $1`, [plu, b.alcohol ?? null, b.takeawayVat !== undefined, b.takeawayVat ?? null]);
     }
     if (b.demandCount !== undefined) await c.query(`update product set demand_count = $2 where plu = $1`, [plu, b.demandCount]);
+    if (b.openPrice !== undefined || b.accommodation !== undefined) {
+      if (b.openPrice && !b.openPriceMaxPence) throw new HttpError(400, 'bad_request', 'Set the most the typed price can be');
+      await c.query(`update product set open_price = coalesce($2, open_price), open_price_max_pence = case when $2 is null then open_price_max_pence when $2 then $3 else null end,
+                            accommodation = coalesce($4, accommodation) where plu = $1`,
+        [plu, b.openPrice ?? null, b.openPriceMaxPence ?? null, b.accommodation ?? null]);
+    }
     if (b.modifierGroups !== undefined) {
       const id = (await c.query<{ id: string }>(`select id from product where plu = $1`, [plu])).rows[0]!.id;
       await c.query(`delete from product_modifier_group where product_id = $1 and not (group_id = any($2::int[]))`, [id, b.modifierGroups]);
@@ -1085,6 +1095,14 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
       }
       return { ok: true };
     });
+  });
+
+  // Accommodation rung on the tills, to check against eviivo.
+  app.get('/v1/admin/accommodation', async (req) => {
+    const q = z.object({ site: SiteCode.optional(), from: z.iso.date(), to: z.iso.date() }).parse(req.query);
+    return asAdmin(req, async (c) => ({
+      lines: (await c.query(`select * from accommodation_report($1, $2::date, $3::date)`, [q.site ?? null, q.from, q.to])).rows,
+    }));
   });
 
   app.get('/v1/admin/refusals', async (req) => {

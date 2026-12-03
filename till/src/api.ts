@@ -11,7 +11,7 @@ export interface CardAttempt { id: string; status: 'started' | 'signature' | 'un
 export interface CardResult { attempt: CardAttempt; order?: Order; notice?: string }
 export type Role = 'team' | 'supervisor' | 'manager' | 'admin';
 export type Course = 'none' | 'drinks' | 'small' | 'large' | 'dessert';
-export interface MenuItem { plu: number; name: string; price_pence: number; course: Course; category: string; measure: string | null; base_name: string; group_key: string; sold_by_weight?: boolean; allergens?: Allergens | null; alcohol?: boolean; modifier_groups?: number[] }
+export interface MenuItem { plu: number; name: string; price_pence: number; course: Course; category: string; measure: string | null; base_name: string; group_key: string; sold_by_weight?: boolean; allergens?: Allergens | null; alcohol?: boolean; modifier_groups?: number[]; open_price?: boolean; open_price_max_pence?: number | null; accommodation?: boolean }
 export interface ModifierGroup { id: number; name: string; min_choices: number; max_choices: number; options: { id: number; name: string; price_pence: number }[] }
 export interface ItemLimit { plu: number; remaining: number | null; until_date: string | null; name?: string; set_by?: string }
 export interface Menu { items: MenuItem[]; layout: MenuLayout | null; modifierGroups: ModifierGroup[]; notes: { applies_to: string; text: string }[]; limits: ItemLimit[]; alcoholAllowedNow: boolean }
@@ -32,7 +32,7 @@ export interface Line {
   weight_g?: number | null; weight_source?: 'scale' | 'typed' | null; price_per_kg_pence?: number | null; scan_code?: string | null;
   seat?: number | null; split_paid_at?: string | null; modifiers?: { id: number; group: string; name: string; price: number }[];
 }
-export interface Payment { id: string; tender: 'cash' | 'card' | 'giftcard' | 'prepaid'; amount_pence: number; change_pence: number; gratuity_pence?: number; refunded_pence?: number; taken_at?: string }
+export interface Payment { id: string; tender: 'cash' | 'card' | 'giftcard' | 'prepaid' | 'elsewhere'; paid_via?: string | null; provider_ref?: string | null; amount_pence: number; change_pence: number; gratuity_pence?: number; refunded_pence?: number; taken_at?: string }
 export interface Refund { id: string; payment_id: string; tender: 'cash' | 'card' | 'giftcard' | 'prepaid'; amount_pence: number; reason: string; status: 'pending' | 'done' | 'failed'; detail: string | null; created_at: string }
 export interface DiscountRule { id: number; name: string; kind: 'percent' | 'amount' | 'comp'; scope: 'line' | 'bill'; percent_bp: number | null; open: boolean; max_bp: number | null; max_pence: number | null; min_role: 'team' | 'supervisor' | 'manager'; needs_note: boolean }
 export interface CashPosition { standard_float_pence?: number; in_drawer_pence: number; float_pence: number; cash_sales_pence: number; lifts_pence: number; paid_outs_pence: number; movements: { id: string; kind: 'float' | 'lift' | 'paid_out'; amount_pence: number; reason: string | null; at: string; by_name: string; approved_name: string | null }[] }
@@ -48,7 +48,7 @@ export interface Order {
   next_course: FoodCourse | null;
   allergies?: string[]; server_id?: number; server_name?: string | null; training?: boolean; opened_by?: number;
   licence_override_by?: number | null; age_checked_by?: number | null; closed_at?: string | null;
-  leat_contact_uuid?: string | null; leat_contact_label?: string | null;
+  leat_contact_uuid?: string | null; leat_contact_label?: string | null; elsewhere_left_pence?: number;
 }
 export type FoodCourse = 'small' | 'large' | 'dessert';
 export interface OrderSummary { id: string; order_type: Order['order_type']; table_label: string | null; due_pence: number; paid_pence: number }
@@ -155,9 +155,13 @@ export const api = {
   order: (id: string) => call<Order>('GET', `/v1/orders/${id}`),
   open: (orderType: Order['order_type'], tableLabel?: string, covers?: number) =>
     call<Order>('POST', '/v1/orders', { orderType, ...(tableLabel ? { tableLabel } : {}), ...(covers ? { covers } : {}) }),
-  addLine: (orderId: string, plu: number, qty: number, note?: string, weightG?: number, modifierIds?: number[]) => {
+  addLine: (orderId: string, plu: number, qty: number, note?: string, weightG?: number, modifierIds?: number[], pricePence?: number) => {
     const idempotencyKey = crypto.randomUUID();
-    return retrying(() => call<Order>('POST', `/v1/orders/${orderId}/lines`, { idempotencyKey, plu, qty, ...(note ? { note } : {}), ...(weightG ? { weightG } : {}), ...(modifierIds?.length ? { modifierIds } : {}) }));
+    return retrying(() => call<Order>('POST', `/v1/orders/${orderId}/lines`, { idempotencyKey, plu, qty, ...(note ? { note } : {}), ...(weightG ? { weightG } : {}), ...(modifierIds?.length ? { modifierIds } : {}), ...(pricePence ? { pricePence } : {}) }));
+  },
+  payElsewhere: (orderId: string, p: { amountPence: number; via: string; reference: string; approverPin?: string }) => {
+    const idempotencyKey = crypto.randomUUID();
+    return retrying(() => call<Order>('POST', `/v1/orders/${orderId}/payments/elsewhere`, { idempotencyKey, ...p }));
   },
   setAllergies: (orderId: string, allergies: string[]) => call<Order>('POST', `/v1/orders/${orderId}/allergies`, { allergies }),
   staffHere: () => call<{ staff: { id: number; name: string }[] }>('GET', '/v1/staff/here'),
@@ -271,4 +275,8 @@ export const REFUSAL_REASONS: { id: string; label: string }[] = [
 export const canApprove = (r: Role) => r !== 'team';
 
 /** How each way of paying is named on screen. */
-export const tenderName = (t: string) => ({ card: 'Card', cash: 'Cash', giftcard: 'Gift card', prepaid: 'Leat prepaid' } as Record<string, string>)[t] ?? t;
+export const tenderName = (t: string) => ({ card: 'Card', cash: 'Cash', giftcard: 'Gift card', prepaid: 'Leat prepaid', elsewhere: 'Paid elsewhere' } as Record<string, string>)[t] ?? t;
+export const PAID_VIA: { id: string; label: string }[] = [
+  { id: 'booking_com', label: 'Booking.com' }, { id: 'expedia', label: 'Expedia' }, { id: 'eviivo', label: 'eviivo (paid online)' },
+  { id: 'bank_transfer', label: 'Bank transfer' }, { id: 'other', label: 'Other' },
+];

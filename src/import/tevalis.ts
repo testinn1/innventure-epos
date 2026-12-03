@@ -14,8 +14,10 @@ export const SITE_GROUPS: Record<string, string> = {
 const MASTER_GROUP = 'Innventure';
 
 // Not products in the new EPOS: service charge is built in, vouchers and loyalty are Leat,
-// rooms are eviivo, deposits come with card holds.
-const SKIP_TYPES = new Set(['Accommodation', 'Deposit', 'Service Charge Etc', 'Voucher', 'No Product Type']);
+// deposits come with card holds. Accommodation is rung in (typed price) so it reaches IndiCater.
+const SKIP_TYPES = new Set(['Deposit', 'Service Charge Etc', 'Voucher', 'No Product Type']);
+/** The most a typed accommodation price can be, until a manager changes it. */
+export const ACCOMMODATION_MAX_PENCE = 300000;
 
 const SMALL = new Set(['Small Plates', 'Nibbles', 'Breakfast']);
 const DESSERT = new Set(['Desserts', 'Cakes']);
@@ -26,7 +28,7 @@ const VAT: Record<string, number> = { '20%': 1, Zero: 2, '5% Vat Kids': 4 };
 export interface PlanProduct {
   plu: number; name: string; category: string; measure: string | null; vatCodeId: number;
   course: string; station: string; masterPence: number; exempt: boolean; soldByWeight: boolean; tevalisId: number;
-  barcode: string | null; alcohol: boolean;
+  barcode: string | null; alcohol: boolean; accommodation: boolean; openPrice: boolean;
 }
 export interface Issue { kind: string; plu: string | null; name: string; detail: string }
 export interface Plan {
@@ -117,9 +119,13 @@ export function buildPlan(csvText: string): Plan {
       products.set(code, {
         plu: code, name: display.slice(0, 80), category: (r.ProductGroup ?? '').trim().slice(0, 60), measure,
         vatCodeId: vat ?? 1, course, station, masterPence: isMaster ? pence(r.GrossSellPrice ?? '0') : 0,
-        exempt: f.ServiceChargeExempt === 'True', soldByWeight: f.SellByWeight === 'True', tevalisId: Number(r.ProductID),
+        exempt: f.ServiceChargeExempt === 'True' || type === 'Accommodation', soldByWeight: f.SellByWeight === 'True', tevalisId: Number(r.ProductID),
         alcohol: f.IsAlcohol === 'True',
         barcode: null,
+        // Rooms: price typed on the till (eviivo has it), no service charge. A fixed-price
+        // extra such as a Z bed keeps its price.
+        accommodation: type === 'Accommodation',
+        openPrice: type === 'Accommodation' && (!isMaster || pence(r.GrossSellPrice ?? '0') === 0),
       });
       const bc = barcodes.get(r.ProductID!);
       if (bc) {
@@ -129,7 +135,7 @@ export function buildPlan(csvText: string): Plan {
       }
       itemKey.set(code, key);
       if (!isMaster) once(`nomaster:${code}`, { kind: 'No master price', plu: String(code), name: display, detail: 'Not in the Innventure price group; master price set to £0, site prices kept' });
-      else if (pence(r.GrossSellPrice ?? '0') === 0) once(`zero:${code}`, { kind: 'Zero master price', plu: String(code), name: display, detail: 'Master price is £0; sites without their own price will sell it free' });
+      else if (pence(r.GrossSellPrice ?? '0') === 0 && type !== 'Accommodation') once(`zero:${code}`, { kind: 'Zero master price', plu: String(code), name: display, detail: 'Master price is £0; sites without their own price will sell it free' });
     }
     if (!isMaster) {
       const site = SITE_GROUPS[r.PriceGroup ?? ''];
@@ -158,21 +164,29 @@ export async function applyPlan(c: pg.PoolClient, plan: Plan) {
   const p = plan.products;
   const changed = await c.query(
     `insert into product (plu, name, category, measure, vat_code_id, default_course, station, master_price_pence,
-                          service_charge_exempt, sold_by_weight, tevalis_product_id, barcode, alcohol)
-     select * from unnest($1::int[], $2::text[], $3::text[], $4::text[], $5::smallint[], $6::text[], $7::text[],
-                          $8::int[], $9::bool[], $10::bool[], $11::int[], $12::text[], $13::bool[])
+                          service_charge_exempt, sold_by_weight, tevalis_product_id, barcode, alcohol,
+                          accommodation, open_price, open_price_max_pence)
+     select x.*, case when x.op then ${ACCOMMODATION_MAX_PENCE} end
+       from unnest($1::int[], $2::text[], $3::text[], $4::text[], $5::smallint[], $6::text[], $7::text[],
+                   $8::int[], $9::bool[], $10::bool[], $11::int[], $12::text[], $13::bool[], $14::bool[], $15::bool[])
+            as x(plu, name, category, measure, vat, course, station, master, exempt, weight, tid, barcode, alcohol, acc, op)
      on conflict (plu) do update set name = excluded.name, category = excluded.category, measure = excluded.measure,
        vat_code_id = excluded.vat_code_id, default_course = excluded.default_course, station = excluded.station,
        master_price_pence = excluded.master_price_pence, service_charge_exempt = excluded.service_charge_exempt,
-       sold_by_weight = excluded.sold_by_weight, tevalis_product_id = excluded.tevalis_product_id, barcode = excluded.barcode, alcohol = excluded.alcohol, active = true
+       sold_by_weight = excluded.sold_by_weight, tevalis_product_id = excluded.tevalis_product_id, barcode = excluded.barcode, alcohol = excluded.alcohol, active = true,
+       accommodation = excluded.accommodation,
+       -- A limit a manager has set stays; a product newly marked typed-price gets the default.
+       open_price = product.open_price or excluded.open_price,
+       open_price_max_pence = coalesce(product.open_price_max_pence, excluded.open_price_max_pence)
      where (product.name, product.category, product.measure, product.vat_code_id, product.default_course, product.station,
-            product.master_price_pence, product.service_charge_exempt, product.sold_by_weight, product.barcode, product.alcohol, product.active)
+            product.master_price_pence, product.service_charge_exempt, product.sold_by_weight, product.barcode, product.alcohol, product.active, product.accommodation, product.open_price)
        is distinct from (excluded.name, excluded.category, excluded.measure, excluded.vat_code_id, excluded.default_course,
-            excluded.station, excluded.master_price_pence, excluded.service_charge_exempt, excluded.sold_by_weight, excluded.barcode, excluded.alcohol, true)
+            excluded.station, excluded.master_price_pence, excluded.service_charge_exempt, excluded.sold_by_weight, excluded.barcode, excluded.alcohol, true,
+            excluded.accommodation, product.open_price or excluded.open_price)
      returning (xmax = 0) as inserted`,
     [p.map((x) => x.plu), p.map((x) => x.name), p.map((x) => x.category), p.map((x) => x.measure),
      p.map((x) => x.vatCodeId), p.map((x) => x.course), p.map((x) => x.station), p.map((x) => x.masterPence),
-     p.map((x) => x.exempt), p.map((x) => x.soldByWeight), p.map((x) => x.tevalisId), p.map((x) => x.barcode), p.map((x) => x.alcohol)]);
+     p.map((x) => x.exempt), p.map((x) => x.soldByWeight), p.map((x) => x.tevalisId), p.map((x) => x.barcode), p.map((x) => x.alcohol), p.map((x) => x.accommodation), p.map((x) => x.openPrice)]);
 
   const sp = plan.sitePrices;
   const siteRows = await c.query(

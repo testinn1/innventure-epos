@@ -39,6 +39,8 @@ const AddLine = z.object({
   weightG: z.number().int().min(1).max(50000).optional(),
   // Chosen options (cooking, sauces, sides); the database checks them and adds their prices.
   modifierIds: z.array(z.number().int().positive()).max(20).optional(),
+  // Items whose price is typed on the till (e.g. accommodation): the database checks the limit.
+  pricePence: z.number().int().min(1).max(1_000_000).optional(),
 }).strict();
 const Scan = z.object({ idempotencyKey: Uuid, code: z.string().trim().min(8).max(14) }).strict();
 
@@ -130,14 +132,15 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
          from order_discount d where d.order_id = $1 and d.removed_at is null order by d.added_at`, [id]);
     const payments = await c.query(
       `select id, tender, amount_pence, tendered_pence, tendered_pence - amount_pence as change_pence,
-              provider_ref, gratuity_pence, taken_by, taken_at,
+              provider_ref, gratuity_pence, taken_by, taken_at, paid_via,
               (select coalesce(sum(amount_pence), 0) from refund r where r.payment_id = payment.id and r.status <> 'failed')::int as refunded_pence
          from payment where order_id = $1 order by taken_at, id`, [id]);
     const refunds = await c.query(
       `select id, payment_id, tender, amount_pence, reason, status, detail, approved_by, created_at
          from refund where order_id = $1 order by created_at`, [id]);
     const next = await c.query<{ course: string }>(NEXT_HELD_SQL, [id]);
-    return { ...o.rows[0], next_course: next.rows[0]?.course ?? null, lines: lines.rows, payments: payments.rows, refunds: refunds.rows, discounts: discounts.rows };
+    const elsewhere = (await c.query<{ n: number }>(`select order_elsewhere_left($1) as n`, [id])).rows[0]!.n;
+    return { ...o.rows[0], elsewhere_left_pence: elsewhere, next_course: next.rows[0]?.course ?? null, lines: lines.rows, payments: payments.rows, refunds: refunds.rows, discounts: discounts.rows };
   }
 
   const cards = cardRoutes(app, { pool, dojo, ctxOf, loadOrder, managerFor });
@@ -195,6 +198,7 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
       `select p.plu, coalesce(sp.name_override, p.name) as name,
               coalesce(sp.price_pence, p.master_price_pence) as price_pence, p.default_course as course,
               coalesce(p.category, 'Other') as category, p.measure, p.sold_by_weight, p.alcohol,
+              p.open_price, p.open_price_max_pence, p.accommodation,
               coalesce((select array_agg(pmg.group_id order by pmg.sort, pmg.group_id) from product_modifier_group pmg
                           join modifier_group mg on mg.id = pmg.group_id and mg.active where pmg.product_id = p.id), '{}') as modifier_groups,
               (select jsonb_build_object('contains', pa.contains, 'may_contain', pa.may_contain, 'missing', pa.missing, 'free_from', pa.does_not_contain,
@@ -291,11 +295,11 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
       const ins = await c.query(
         `insert into order_line (order_id, site_id, idempotency_key, product_id, plu, name, qty, unit_price_pence,
                                  vat_code, vat_rate_bp, service_charge_exempt, course, note, added_by, added_device,
-                                 weight_g, weight_source, modifier_ids)
-         values ($1, app_site(), $2, $3, 0, '', $4, 0, '', 0, false, $5, $6, 0, app_device(), $7, $8, $9)
+                                 weight_g, weight_source, modifier_ids, typed_price_pence)
+         values ($1, app_site(), $2, $3, 0, '', $4, 0, '', 0, false, $5, $6, 0, app_device(), $7, $8, $9, $10)
          on conflict (order_id, idempotency_key) do nothing returning id`,
         [id, body.idempotencyKey, product.rows[0].id, body.qty, body.course ?? null, body.note ?? null,
-         body.weightG ?? null, body.weightG ? 'typed' : null, body.modifierIds ?? []]);
+         body.weightG ?? null, body.weightG ? 'typed' : null, body.modifierIds ?? [], body.pricePence ?? null]);
       if (!ins.rows[0]) {
         const prior = await c.query(`select plu, qty from order_line where order_id = $1 and idempotency_key = $2`,
           [id, body.idempotencyKey]);
@@ -414,6 +418,31 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
             throw new HttpError(409, 'key_reused', 'That request key was already used for a different payment');
           }
         });
+      return loadOrder(c, id);
+    });
+  });
+
+  // A stay already paid to Booking.com, Expedia, eviivo online or by bank transfer: the sale is
+  // recorded (IndiCater, reports) with no money in the till. Supervisor or above.
+  app.post('/v1/orders/:id/payments/elsewhere', async (req) => {
+    const id = Uuid.parse((req.params as { id: string }).id);
+    const body = z.object({
+      idempotencyKey: Uuid, amountPence: z.number().int().min(1).max(1_000_000),
+      via: z.enum(['booking_com', 'expedia', 'eviivo', 'bank_transfer', 'other']),
+      reference: z.string().trim().min(3).max(60).regex(/^[\w ./#-]+$/, 'Letters, numbers and - / # . only'),
+      approverPin: Pin.optional(),
+    }).strict().parse(req.body);
+    return withTx(pool, ctxOf(req), async (c) => {
+      const approver = await approverFor(c, req, body.approverPin);
+      const ins = await c.query(
+        `insert into payment (order_id, site_id, idempotency_key, tender, amount_pence, tendered_pence, provider_ref, paid_via, approved_by, taken_by, taken_device)
+         values ($1, app_site(), $2, 'elsewhere', $3, $3, $4, $5, $6, app_staff(), app_device())
+         on conflict (order_id, idempotency_key) do nothing returning id`,
+        [id, body.idempotencyKey, body.amountPence, body.reference, body.via, approver]);
+      if (!ins.rows[0]) {
+        const prior = (await c.query(`select tender, amount_pence from payment where order_id = $1 and idempotency_key = $2`, [id, body.idempotencyKey])).rows[0];
+        if (prior?.tender !== 'elsewhere' || prior?.amount_pence !== body.amountPence) throw new HttpError(409, 'key_reused', 'That request key was already used for a different payment');
+      }
       return loadOrder(c, id);
     });
   });

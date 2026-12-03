@@ -9,10 +9,10 @@ import { Integrations } from './Integrations';
 import { WorkforcePage } from './Workforce';
 import { LeatPage } from './Leat';
 import { ImportPage, Products } from './Products';
-import { OptionsPage, RefusalsPage } from './Options';
+import { AccommodationPage, OptionsPage, RefusalsPage } from './Options';
 import './admin.css';
 
-type Page = 'leat' | 'options' | 'refusals' | 'products' | 'indicater' | 'workforce' | 'layouts' | 'tables' | 'discounts' | 'import' | 'staff' | 'devices' | 'printers' | 'sites' | 'reports' | 'managers' | 'activity';
+type Page = 'accommodation' | 'leat' | 'options' | 'refusals' | 'products' | 'indicater' | 'workforce' | 'layouts' | 'tables' | 'discounts' | 'import' | 'staff' | 'devices' | 'printers' | 'sites' | 'reports' | 'managers' | 'activity';
 const PAGES: { id: Page; label: string; adminOnly?: boolean }[] = [
   { id: 'products', label: 'Products & prices' },
   { id: 'options', label: 'Options & notes' },
@@ -28,6 +28,7 @@ const PAGES: { id: Page; label: string; adminOnly?: boolean }[] = [
   { id: 'printers', label: 'Printers' },
   { id: 'reports', label: 'Z reads' },
   { id: 'refusals', label: 'Refusals register' },
+  { id: 'accommodation', label: 'Accommodation' },
   { id: 'sites', label: 'Sites & receipts' },
   { id: 'managers', label: 'Managers', adminOnly: true },
   { id: 'activity', label: 'Activity' },
@@ -89,6 +90,7 @@ export function Admin() {
           {page === 'indicater' && <Integrations {...props} />}
           {page === 'workforce' && <WorkforcePage {...props} />}
           {page === 'leat' && <LeatPage {...props} />}
+          {page === 'accommodation' && <AccommodationPage {...props} />}
           {page === 'tables' && <FloorPlan {...props} />}
           {page === 'reports' && <Reports {...props} />}
           {page === 'sites' && <Sites {...props} onSaved={refresh} />}

@@ -148,3 +148,39 @@ export function RefusalsPage({ sites, onSignedOut }: PageProps) {
     </section>
   );
 }
+
+/** Accommodation rung on the tills, by day, to check against eviivo's takings. */
+export function AccommodationPage({ sites, onSignedOut }: PageProps) {
+  const today = new Date().toISOString().slice(0, 10);
+  const [site, setSite] = useState('');
+  const [from, setFrom] = useState(new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10));
+  const [to, setTo] = useState(today);
+  type Row = { at: string; site: string; bill: string; item: string; pence: number; reference: string | null; staff: string; paid: string | null };
+  const list = useLoad(() => adminCall<{ lines: Row[] }>('GET', `/accommodation?from=${from}&to=${to}${site ? `&site=${site}` : ''}`), [site, from, to], onSignedOut);
+  const rows = list.data?.lines ?? [];
+  const total = rows.reduce((n, r) => n + r.pence, 0);
+  const elsewhere = rows.filter((r) => (r.paid ?? '').startsWith('Paid elsewhere')).reduce((n, r) => n + r.pence, 0);
+  return (
+    <section>
+      <div className="bo-head"><h1>Accommodation</h1>
+        <span className="bo-row-actions"><SiteSelect sites={sites} value={site} onChange={setSite} />
+          <input type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} />
+          <input type="date" value={to} min={from} max={today} onChange={(e) => setTo(e.target.value)} /></span>
+      </div>
+      <p className="bo-muted">Every room charge rung on the tills, with its booking reference and how it was paid. Check these against eviivo's takings for the same days; "paid elsewhere" should match Booking.com, Expedia and eviivo online payouts.</p>
+      {list.error && <div className="bo-error">{list.error}</div>}
+      <div className="bo-tiles">
+        <div className="bo-tile"><span>Rung on the tills</span><b>{pounds(total)}</b></div>
+        <div className="bo-tile"><span>Paid elsewhere</span><b>{pounds(elsewhere)}</b></div>
+        <div className="bo-tile"><span>Paid at the till</span><b>{pounds(total - elsewhere)}</b></div>
+      </div>
+      <table className="bo-table">
+        <thead><tr><th>When</th><th>Bill</th><th>Item</th><th>Reference</th><th className="num">Amount</th><th>Paid</th><th>Staff</th></tr></thead>
+        <tbody>{rows.map((r, i) => (
+          <tr key={i}><td>{when(r.at)}</td><td>{r.bill}</td><td>{r.item}</td><td>{r.reference ?? ''}</td><td className="num">{pounds(r.pence)}</td><td>{r.paid ?? 'Not paid yet'}</td><td>{r.staff}</td></tr>
+        ))}</tbody>
+      </table>
+      {rows.length === 0 && <p className="bo-muted">Nothing in these dates.</p>}
+    </section>
+  );
+}

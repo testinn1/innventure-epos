@@ -154,6 +154,17 @@ earn points on a bill, use a reward and remove it, use a voucher, pay part of a 
 card and refund it. The sign of gift card and prepaid amounts (negative = spend) comes from
 Leat's POS guide; confirm it on the test account first.
 
+## Accommodation
+
+Rooms are rung on the till so the sale reaches IndiCater. The Tevalis import brings the
+Accommodation items in as **price typed on the till** (up to £3,000 each until a manager
+changes it on the product), with no service charge. Staff type the amount from the guest's
+eviivo bill and a booking reference or room. A stay already paid to Booking.com, Expedia,
+eviivo online or by bank transfer is settled with **Room paid elsewhere** (supervisor or
+manager, booking reference; covers the accommodation only; no money in the till; refunds
+happen where it was paid). **Accommodation** in the back office lists every room charge
+with its reference and how it was paid, to check against eviivo.
+
 ## Alcohol and licensed hours
 
 Products marked as alcohol get the Challenge 25 prompt and the licensed-hours block. Running

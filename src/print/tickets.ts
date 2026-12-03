@@ -3,7 +3,7 @@
 import { Doc, type Language } from './escpos.js';
 
 /** How each way of paying is named on receipts and reports. */
-export const tenderName = (t: string) => ({ card: 'Card', cash: 'Cash', giftcard: 'Gift card', prepaid: 'Leat prepaid' } as Record<string, string>)[t] ?? t;
+export const tenderName = (t: string) => ({ card: 'Card', cash: 'Cash', giftcard: 'Gift card', prepaid: 'Leat prepaid', elsewhere: 'Paid elsewhere' } as Record<string, string>)[t] ?? t;
 
 export interface TicketLine { qty: number; name: string; note: string | null; course: string; called: boolean; mods?: string[]; allergens?: string[]; seat?: number | null }
 export interface TicketInfo {
