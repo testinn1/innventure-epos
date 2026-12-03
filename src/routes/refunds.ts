@@ -91,7 +91,7 @@ export function refundRoutes(app: FastifyInstance, opts: {
     const r = await withTx(pool, ctx, async (c) => {
       const manager = await managerFor(c, req, body.approverPin);
       const p = await c.query<{ tender: string; provider_ref: string | null }>(
-        `select tender, provider_ref from payment where id = $1 and order_id = $2`, [body.paymentId, orderId]);
+        `select tender, payment_card_intent(id) as provider_ref from payment where id = $1 and order_id = $2`, [body.paymentId, orderId]);
       if (!p.rows[0]) throw new HttpError(404, 'not_found', 'Payment not found on this bill');
       const age = (await c.query<{ old: boolean }>(`select closed_at < now() - interval '30 days' as old from guest_order where id = $1`, [orderId])).rows[0];
       if (age?.old) throw new HttpError(409, 'too_old', 'Refunds are for bills from the last 30 days. Older bills can be looked up and reprinted only');

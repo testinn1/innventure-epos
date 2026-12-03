@@ -29,7 +29,11 @@ export interface DojoIntent {
 export interface DojoTerminal { id: string; tid: string | null; status: string; name: string | null }
 
 export interface Dojo {
-  createIntent(p: { amountPence: number; reference: string; metadata: Record<string, string> }): Promise<DojoIntent>;
+  createIntent(p: { amountPence: number; reference: string; metadata: Record<string, string>; hold?: { expireIn: string } }): Promise<DojoIntent>;
+  /** Pre-authorisations: raise the amount held, take from it, or let it go. */
+  setAmount(paymentIntentId: string, amountPence: number): Promise<void>;
+  capture(paymentIntentId: string, amountPence: number, idempotencyKey: string): Promise<{ captureId: string }>;
+  reverse(paymentIntentId: string, idempotencyKey: string): Promise<void>;
   getIntent(id: string): Promise<DojoIntent>;
   startSession(terminalId: string, paymentIntentId: string): Promise<{ id: string; status: SessionStatus }>;
   getSession(id: string): Promise<{ id: string; status: SessionStatus; lastEvent: string | null }>;
@@ -120,11 +124,23 @@ export function makeDojo(s: DojoSettings): Dojo {
   }
 
   return {
-    async createIntent({ amountPence, reference, metadata }) {
+    async createIntent({ amountPence, reference, metadata, hold }) {
       return intentOf(await call('POST', '/payment-intents', {
         amount: { value: amountPence, currencyCode: 'GBP' },
-        reference, captureMode: 'Auto', metadata,
+        reference, metadata,
+        // A hold is let go by Dojo when it expires if nothing was taken (never taken automatically).
+        ...(hold ? { captureMode: 'Manual', autoExpireAction: 'Release', autoExpireIn: hold.expireIn } : { captureMode: 'Auto' }),
       }));
+    },
+    async setAmount(paymentIntentId, amountPence) {
+      await call('POST', `/payment-intents/${encodeURIComponent(safeId(paymentIntentId, 'payment id'))}/amount`, { amount: { value: amountPence, currencyCode: 'GBP' } });
+    },
+    async capture(paymentIntentId, amountPence, idempotencyKey) {
+      const j = await call('POST', `/payment-intents/${encodeURIComponent(safeId(paymentIntentId, 'payment id'))}/captures`, { amount: amountPence }, { idempotencyKey });
+      return { captureId: safeId(j.captureId, 'capture id') };
+    },
+    async reverse(paymentIntentId, idempotencyKey) {
+      await call('POST', `/payment-intents/${encodeURIComponent(safeId(paymentIntentId, 'payment id'))}/reversal`, {}, { idempotencyKey });
     },
     async getIntent(id) {
       return intentOf(await call('GET', `/payment-intents/${encodeURIComponent(safeId(id, 'payment id'))}`));

@@ -158,6 +158,7 @@ export function AccommodationPage({ sites, onSignedOut }: PageProps) {
   type Row = { at: string; site: string; bill: string; item: string; pence: number; reference: string | null; staff: string; paid: string | null };
   const list = useLoad(() => adminCall<{ lines: Row[] }>('GET', `/accommodation?from=${from}&to=${to}${site ? `&site=${site}` : ''}`), [site, from, to], onSignedOut);
   const rows = list.data?.lines ?? [];
+  const holds = useLoad(() => adminCall<{ holds: { id: string; site: string; room: string; guest: string; held: number; expires_at: string; status: string; opened: string }[] }>('GET', '/holds'), [], onSignedOut);
   const total = rows.reduce((n, r) => n + r.pence, 0);
   const elsewhere = rows.filter((r) => (r.paid ?? '').startsWith('Paid elsewhere')).reduce((n, r) => n + r.pence, 0);
   return (
@@ -174,6 +175,17 @@ export function AccommodationPage({ sites, onSignedOut }: PageProps) {
         <div className="bo-tile"><span>Paid elsewhere</span><b>{pounds(elsewhere)}</b></div>
         <div className="bo-tile"><span>Paid at the till</span><b>{pounds(total - elsewhere)}</b></div>
       </div>
+      <h2>Card holds now</h2>
+      <p className="bo-muted">Money held on guests' cards from check-in. Dojo lets a hold go after it expires (at most 6 days), so take payment before then.</p>
+      <table className="bo-table">
+        <thead><tr><th>Site</th><th>Room</th><th>Guest</th><th className="num">Held</th><th>Since</th><th>Expires</th></tr></thead>
+        <tbody>{holds.data?.holds.map((h) => (
+          <tr key={h.id}><td>{h.site}</td><td>{h.room}</td><td>{h.guest}</td><td className="num">{pounds(h.held)}</td><td>{when(h.opened)}</td>
+            <td className={new Date(h.expires_at).getTime() - Date.now() < 86400000 ? 'bo-bad' : ''}>{when(h.expires_at)}</td></tr>
+        ))}</tbody>
+      </table>
+      {holds.data?.holds.length === 0 && <p className="bo-muted">No cards held.</p>}
+      <h2>Room charges rung on the tills</h2>
       <table className="bo-table">
         <thead><tr><th>When</th><th>Bill</th><th>Item</th><th>Reference</th><th className="num">Amount</th><th>Paid</th><th>Staff</th></tr></thead>
         <tbody>{rows.map((r, i) => (

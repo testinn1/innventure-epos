@@ -12,6 +12,7 @@ import { cashRoutes } from './cash.js';
 import { tableRoutes } from './tables.js';
 import { functionRoutes } from './functions.js';
 import { leatRoutes } from './leat.js';
+import { holdRoutes } from './holds.js';
 import type { Leat } from '../integrations/leat.js';
 import type { Mailer } from '../lib/mailer.js';
 import { readBarcode } from '../lib/barcode.js';
@@ -110,7 +111,7 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
   async function loadOrder(c: pg.PoolClient, id: string) {
     const o = await c.query(
       `select id, order_type, table_label, covers, status, opened_by, opened_at, closed_at, service_charge_bp, bill_no,
-              allergies, training, leat_contact_uuid, leat_contact_label, licence_override_by, licence_override_reason, age_checked_by,
+              allergies, training, leat_contact_uuid, leat_contact_label, room_guest, room_booking_ref, licence_override_by, licence_override_reason, age_checked_by,
               coalesce(server_id, opened_by) as server_id,
               (select display_name from staff where staff.id = coalesce(guest_order.server_id, guest_order.opened_by)) as server_name,
               (select code from site where site.id = guest_order.site_id) || '-' || bill_no as bill_ref,
@@ -140,12 +141,16 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
          from refund where order_id = $1 order by created_at`, [id]);
     const next = await c.query<{ course: string }>(NEXT_HELD_SQL, [id]);
     const elsewhere = (await c.query<{ n: number }>(`select order_elsewhere_left($1) as n`, [id])).rows[0]!.n;
-    return { ...o.rows[0], elsewhere_left_pence: elsewhere, next_course: next.rows[0]?.course ?? null, lines: lines.rows, payments: payments.rows, refunds: refunds.rows, discounts: discounts.rows };
+    const hold = (await c.query(
+      `select id, status, asked_pence, held_pence, captured_pence, expires_at from card_hold where order_id = $1
+        order by created_at desc limit 1`, [id])).rows[0] ?? null;
+    return { ...o.rows[0], elsewhere_left_pence: elsewhere, hold, next_course: next.rows[0]?.course ?? null, lines: lines.rows, payments: payments.rows, refunds: refunds.rows, discounts: discounts.rows };
   }
 
   const cards = cardRoutes(app, { pool, dojo, ctxOf, loadOrder, managerFor });
   refundRoutes(app, { pool, dojo, leat: opts.leat ?? null, ctxOf, loadOrder, managerFor });
   leatRoutes(app, { pool, leat: opts.leat ?? null, ctxOf, loadOrder });
+  holdRoutes(app, { pool, dojo, ctxOf, loadOrder, managerFor });
   discountRoutes(app, { pool, auth, ctxOf, loadOrder });
   cashRoutes(app, { pool, auth, ctxOf });
   tableRoutes(app, { pool, ctxOf, loadOrder });
@@ -275,7 +280,7 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
 
   app.get('/v1/orders', async (req) => withTx(pool, ctxOf(req), async (c) => {
     const { rows } = await c.query(
-      `select id, order_type, table_label, opened_by, opened_at, order_due(id) as due_pence, order_paid(id) as paid_pence
+      `select id, order_type, table_label, room_guest, opened_by, opened_at, order_due(id) as due_pence, order_paid(id) as paid_pence
          from guest_order where status = 'open' order by opened_at`);
     return { orders: rows };
   }));
@@ -504,7 +509,7 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
     return {
       site: await siteDetails(c), server: (order.server_name as string | null) ?? '', at: new Date(), final: order.status === 'closed',
       training: order.training as boolean,
-      table: label ? (/^\d+$/.test(label) ? `Table ${label}` : label) : order.order_type === 'bar' ? 'Bar' : 'Takeaway',
+      table: order.order_type === 'room' ? `Room ${label}` : label ? (/^\d+$/.test(label) ? `Table ${label}` : label) : order.order_type === 'bar' ? 'Bar' : 'Takeaway',
       orderRef: `Bill ${order.bill_ref as string}`,
       lines: order.lines.filter((l) => l.status === 'active').map((l) => {
         // Options that cost extra are shown on the receipt; free ones (cooking, no ice) are not.

@@ -44,7 +44,7 @@ export async function kitchenRoutes(app: FastifyInstance, opts: { pool: pg.Pool;
     for (const r of rows) {
       const t = tickets.get(r.order_id) ?? {
         orderId: r.order_id, server: r.server, sentAt: r.sent_at, allergies: r.allergies ?? [],
-        table: r.table_label ? (/^\d+$/.test(r.table_label) ? `Table ${r.table_label}` : r.table_label) : r.order_type === 'bar' ? 'Bar' : 'Takeaway', courses: [],
+        table: r.order_type === 'room' ? `Room ${r.table_label}` : r.table_label ? (/^\d+$/.test(r.table_label) ? `Table ${r.table_label}` : r.table_label) : r.order_type === 'bar' ? 'Bar' : 'Takeaway', courses: [],
       };
       tickets.set(r.order_id, t);
       let course = t.courses.find((x) => x.course === r.course);

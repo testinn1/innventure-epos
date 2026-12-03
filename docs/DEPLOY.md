@@ -165,6 +165,18 @@ manager, booking reference; covers the accommodation only; no money in the till;
 happen where it was paid). **Accommodation** in the back office lists every room charge
 with its reference and how it was paid, to check against eviivo.
 
+### Card holds at check-in
+
+Functions › **Check in** opens a room bill (room, guest, booking reference, nights) and holds an
+amount on the guest's card with the till's Dojo card machine: a pre-authorisation, nothing
+taken. Dojo lets a hold go after at most 7 days, so holds are set for the stay plus a day, up
+to 6 days; take payment part-way through longer stays. At check-out, **Take from card hold**
+on the pay screen takes what the bill comes to; if the bill is more than the hold it raises
+the hold first, and if the card says no it takes the hold and the rest is paid as usual.
+Dojo returns whatever is not taken. Letting a hold go untaken needs a manager. Live holds
+and their expiry are on the Accommodation page. Check pre-authorisation, raising a hold,
+capture and reversal on the Dojo test account before going live.
+
 ## Alcohol and licensed hours
 
 Products marked as alcohol get the Challenge 25 prompt and the licensed-hours block. Running

@@ -1105,6 +1105,10 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
     }));
   });
 
+  app.get('/v1/admin/holds', async (req) => asAdmin(req, async (c) => ({
+    holds: (await c.query(`select * from card_holds_live()`)).rows,
+  })));
+
   app.get('/v1/admin/refusals', async (req) => {
     const q = z.object({ site: SiteCode.optional() }).parse(req.query);
     return asAdmin(req, async (c) => ({

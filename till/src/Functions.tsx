@@ -7,7 +7,7 @@ import { PinPad } from './PinPad';
 
 export type FunctionId =
   | 'tables' | 'bills' | 'soldout' | 'allergens' | 'clock' | 'cash' | 'nosale' | 'refusal' | 'reports'
-  | 'allergy' | 'split' | 'moveitems' | 'join' | 'handover' | 'takeaway' | 'leat';
+  | 'allergy' | 'split' | 'moveitems' | 'join' | 'handover' | 'takeaway' | 'leat' | 'checkin' | 'addhold' | 'releasehold';
 
 /** One screen for the everyday tasks, so nobody hunts through menus. */
 export function FunctionsMenu({ me, order, onPick, onClose }: {
@@ -32,6 +32,8 @@ export function FunctionsMenu({ me, order, onPick, onClose }: {
             {tile('moveitems', 'Move items', 'To another table', true, !open)}
             {tile('join', 'Join tables', 'Bring another bill onto this one', order.order_type === 'table', !open)}
             {tile('leat', 'Leat', order.leat_contact_label ?? 'Guest, rewards, vouchers', !!me.leat && !order.training, !open && !order.leat_contact_uuid)}
+            {tile('addhold', 'Hold card', 'Pre-authorise for the stay', order.order_type === 'room' && !!me.card?.available && !order.training && !['started', 'signature', 'held'].includes(order.hold?.status ?? ''), !open)}
+            {tile('releasehold', 'Let card hold go', 'Manager', order.order_type === 'room' && order.hold?.status === 'held', !open)}
             {tile('handover', 'Hand over', order.server_name ? `Now: ${order.server_name}` : 'To another server', true, !open)}
           </div>
         </>}
@@ -39,6 +41,7 @@ export function FunctionsMenu({ me, order, onPick, onClose }: {
         <div className="fn-grid">
           {tile('tables', 'Tables')}
           {tile('takeaway', 'New takeaway')}
+          {tile('checkin', 'Check in', 'Room bill and card hold')}
           {tile('soldout', 'Sold out', 'Mark items off or set counts')}
           {tile('allergens', 'Allergen finder')}
           {tile('refusal', 'Refused sale', 'Refusals register')}

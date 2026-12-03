@@ -41,7 +41,7 @@ export interface LeatCustomer { uuid: string; label: string; credits: number; pr
 export interface FoundBill { id: string; order_type: string; table_label: string | null; status: string; opened_at: string; closed_at: string | null; bill_ref: string; due_pence: number; paid_pence: number; tenders: string | null }
 export interface ClosedSummary { bill_ref?: string; id: string; order_type: string; table_label: string | null; closed_at: string; due_pence: number; refunded_pence: number }
 export interface Order {
-  id: string; order_type: 'table' | 'bar' | 'takeaway'; table_label: string | null; status: 'open' | 'closed';
+  id: string; order_type: 'table' | 'bar' | 'takeaway' | 'room'; table_label: string | null; status: 'open' | 'closed';
   due_pence: number; paid_pence: number; lines: Line[]; payments: Payment[]; refunds?: Refund[]; covers?: number | null; bill_no?: number; bill_ref?: string;
   discount_pence?: number; discounts?: { id: string; name: string; kind: string; line_id: string | null; percent_bp: number | null; amount_pence: number | null; note: string | null; line_discount_pence: number | null }[];
   items_pence: number; service_pence: number; service_charge_bp: number; service_removed_reason: string | null;
@@ -49,9 +49,12 @@ export interface Order {
   allergies?: string[]; server_id?: number; server_name?: string | null; training?: boolean; opened_by?: number;
   licence_override_by?: number | null; age_checked_by?: number | null; closed_at?: string | null;
   leat_contact_uuid?: string | null; leat_contact_label?: string | null; elsewhere_left_pence?: number;
+  room_guest?: string | null; room_booking_ref?: string | null; hold?: CardHold | null;
 }
+export interface CardHold { id: string; status: string; asked_pence: number; held_pence: number; captured_pence?: number; expires_at: string; detail?: string | null; prompt?: string | null }
+export interface HoldResult { hold: CardHold | null; order: Order }
 export type FoodCourse = 'small' | 'large' | 'dessert';
-export interface OrderSummary { id: string; order_type: Order['order_type']; table_label: string | null; due_pence: number; paid_pence: number }
+export interface OrderSummary { id: string; order_type: Order['order_type']; room_guest?: string | null; table_label: string | null; due_pence: number; paid_pence: number }
 
 export interface KitchenItem { id: string; qty: number; name: string; note: string | null; voided: boolean; mods?: string[]; allergens?: string[]; seat?: number | null }
 export interface KitchenCourse { course: Course; calledAt: string | null; items: KitchenItem[] }
@@ -245,6 +248,14 @@ export const api = {
     const idempotencyKey = crypto.randomUUID();
     return retrying(() => call<Order>('POST', `/v1/orders/${orderId}/leat/prepaid/pay`, { idempotencyKey, amountPence }));
   },
+  // Hotel stays: card holds (pre-authorisation) at check-in, taken from at check-out.
+  checkIn: (p: { room: string; guest: string; bookingRef?: string; nights: number; holdPence: number }) => call<HoldResult>('POST', '/v1/rooms/check-in', p),
+  startHold: (orderId: string, amountPence: number, nights: number) => call<HoldResult>('POST', `/v1/orders/${orderId}/hold`, { amountPence, nights }),
+  holdStatus: (holdId: string) => call<HoldResult>('GET', `/v1/holds/${holdId}`),
+  holdCancel: (holdId: string) => call<HoldResult>('POST', `/v1/holds/${holdId}/cancel`),
+  holdSignature: (holdId: string, accepted: boolean) => call<HoldResult>('POST', `/v1/holds/${holdId}/signature`, { accepted }),
+  holdTake: (orderId: string) => call<{ order: Order; notice?: string }>('POST', `/v1/orders/${orderId}/hold/take`),
+  holdRelease: (orderId: string, reason: string, managerPin?: string) => call<Order>('POST', `/v1/orders/${orderId}/hold/release`, { reason, ...(managerPin ? { managerPin } : {}) }),
   close: (orderId: string) => call<Order>('POST', `/v1/orders/${orderId}/close`),
   noSale: (reason: string, approverPin?: string) =>
     call<{ open: boolean }>('POST', '/v1/drawer/no-sale', { reason, ...(approverPin ? { approverPin } : {}) }),
@@ -252,7 +263,7 @@ export const api = {
 
 /** "Table 12" for numbered tables; other labels ("Garden 2") as typed. */
 export const tableName = (label: string | null, type: string) =>
-  label ? (/^\d+$/.test(label) ? `Table ${label}` : label) : type === 'bar' ? 'Bar sale' : 'Takeaway';
+  type === 'room' ? `Room ${label ?? ''}` : label ? (/^\d+$/.test(label) ? `Table ${label}` : label) : type === 'bar' ? 'Bar sale' : 'Takeaway';
 export const money = (pence: number) => `£${(pence / 100).toFixed(2)}`;
 export const COURSES: { id: Course; label: string }[] = [
   { id: 'drinks', label: 'Drinks' },
