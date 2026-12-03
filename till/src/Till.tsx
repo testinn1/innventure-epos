@@ -20,7 +20,7 @@ import {
 } from './Functions';
 import type { CardAttempt, Order as OrderT } from './api';
 import { LeatPanel, LeatPay } from './Leat';
-import { AddHold, CheckIn, HoldTag, HoldWait, ReleaseHold } from './Rooms';
+import { AddHold, ChargeToRoom, CheckIn, HoldTag, HoldWait, ReleaseHold, RoomCharges } from './Rooms';
 
 type Modal =
   | { kind: 'new' }
@@ -62,6 +62,7 @@ type Modal =
   | { kind: 'holdwait'; hold: import('./api').CardHold }
   | { kind: 'addhold' }
   | { kind: 'releasehold' }
+  | { kind: 'chargeroom' }
   | { kind: 'elsewhere' }
   | { kind: 'leatpay' }
   | null;
@@ -435,6 +436,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         onLeat={me.leat && !order.training ? () => setModal({ kind: 'leatpay' }) : undefined}
         onElsewhere={!order.training && (order.elsewhere_left_pence ?? 0) > 0 ? () => setModal({ kind: 'elsewhere' }) : undefined}
         hold={order.hold?.status === 'held' ? order.hold.held_pence : undefined}
+        onRoom={order.order_type !== 'room' && !order.training ? () => setModal({ kind: 'chargeroom' }) : undefined}
         onHold={() => runInModal(async () => { const r = await api.holdTake(order.id); if (r.notice) setToast(r.notice); await afterPayment(r.order, 0); })}
         onCard={(amountPence) => runInModal(async () => {
           const r = await api.cardStart(order.id, amountPence);
@@ -479,6 +481,9 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         onApproved={(o) => run(() => afterPayment(o, 0))}
         onBack={() => setModal({ kind: 'pay' })} />}
 
+      {modal?.kind === 'chargeroom' && order && <ChargeToRoom me={me} order={order} amount={split ? Math.min(split.amount, remaining) : remaining} error={modalError}
+        onCancel={() => setModal({ kind: 'pay' })}
+        onCharge={(p) => runInModal(async () => { const o = await api.chargeToRoom(order.id, p); await afterPayment(o, 0); })} />}
       {modal?.kind === 'checkin' && <CheckIn onCancel={() => setModal(null)}
         onDone={(r) => { setOrder(r.order); refreshOrders(); setModal(r.hold ? { kind: 'holdwait', hold: r.hold } : null); if (!r.hold) setToastOk('Checked in'); }} />}
       {modal?.kind === 'holdwait' && <HoldWait hold={modal.hold} onClose={() => { setModal(null); if (order) run(async () => setOrder(await api.order(order.id))); }}
@@ -603,6 +608,7 @@ function Basket({ order, onLine, onPark, onPrintBill, onDiscount, onMove, onCove
         : order.status === 'open' && <button className="allergy-add" onClick={onAllergy}>+ Guest allergy</button>}
       {order.leat_contact_label && <div className="leat-guest">Leat: {order.leat_contact_label}</div>}
       <HoldTag order={order} />
+      {order.charged_to_room && <div className="muted small">Charged to Room {order.charged_to_room}, signed by the guest</div>}
       {order.server_name && order.server_name && order.server_id !== order.opened_by && <div className="muted small">Server: {order.server_name}</div>}
       {groups.map((g) => (
         <div key={g.id}>
@@ -624,6 +630,7 @@ function Basket({ order, onLine, onPark, onPrintBill, onDiscount, onMove, onCove
           ))}
         </div>
       ))}
+      <RoomCharges order={order} />
     </div>
   );
 }
@@ -768,9 +775,9 @@ function NoSale({ me, error, onConfirm, onCancel }: { me: Me; error: string | nu
   return <ReasonThenApproval me={me} error={error} title="Open drawer, no sale" reasons={['Change for float', 'Cash lift', 'Petty cash', 'Till check']} onConfirm={onConfirm} onCancel={onCancel} />;
 }
 
-function Pay({ remaining, card, error, onPay, onCard, onCancel, onSplit, onLeat, onElsewhere, hold, onHold }: {
+function Pay({ remaining, card, error, onPay, onCard, onCancel, onSplit, onLeat, onElsewhere, hold, onHold, onRoom }: {
   remaining: number; card?: Me['card']; error: string | null; onCancel: () => void; onSplit?: () => void; onLeat?: () => void; onElsewhere?: () => void;
-  hold?: number; onHold?: () => void;
+  hold?: number; onHold?: () => void; onRoom?: () => void;
   onPay: (p: { tender: 'cash'; amountPence: number; tenderedPence?: number }) => void;
   onCard: (amountPence: number) => void;
 }) {
@@ -822,6 +829,7 @@ function Pay({ remaining, card, error, onPay, onCard, onCancel, onSplit, onLeat,
           {onSplit && <button className="btn wide" onClick={onSplit}>Split the bill</button>}
           {onLeat && <button className="btn wide" onClick={onLeat}>Gift card / prepaid</button>}
           {onElsewhere && <button className="btn wide" onClick={onElsewhere}>Room paid elsewhere</button>}
+          {onRoom && <button className="btn wide" onClick={onRoom}>Charge to room</button>}
           <button className="btn wide" onClick={onCancel}>Back</button>
         </div>
       </div>

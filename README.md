@@ -67,6 +67,8 @@ Deploying on Railway: [docs/DEPLOY.md](docs/DEPLOY.md)
   only, no till refunds), and a back-office list to check against eviivo
 - Hotel check-in with a Dojo card hold (pre-authorisation), taken from at check-out, raised
   when the bill is more; a capture is never taken twice; letting a hold go needs a manager
+- Charge to room: the guest signs on the till; service charge stays on the food and drink, never
+  the room; sales counted once; listed with signatures on the room bill
 - Leat: find a guest by card, app QR code or email (only a masked email is kept); points
   sent once the bill is paid and adjusted on refunds; rewards and vouchers give only the
   "Leat only" discounts linked to them, with free items capped by value; gift card and

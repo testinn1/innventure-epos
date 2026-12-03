@@ -228,6 +228,51 @@ export function holdRoutes(app: FastifyInstance, opts: {
     });
   });
 
+  // Rooms checked in now, for charging a bill to a room.
+  app.get('/v1/rooms', async (req) => withTx(pool, ctxOf(req), async (c) => ({
+    rooms: (await c.query(
+      `select o.id, o.table_label as room, o.room_guest as guest,
+              exists (select 1 from card_hold h where h.order_id = o.id and h.status = 'held') as card_held
+         from guest_order o where o.order_type = 'room' and o.status = 'open' and not o.training
+        order by lower(o.table_label)`)).rows,
+  })));
+
+  // Charge what is left on a bill to a room, signed by the guest on the till. The sale (with
+  // its service charge) stays on this bill; the room bill collects it at check-out.
+  app.post('/v1/orders/:id/charge-to-room', { bodyLimit: 256 * 1024 }, async (req) => {
+    const orderId = Uuid.parse((req.params as { id: string }).id);
+    const b = z.object({
+      idempotencyKey: Uuid, roomOrderId: Uuid, amountPence: z.number().int().min(1).max(1_000_000),
+      signature: z.string().min(200).max(200_000).regex(/^data:image\/png;base64,[A-Za-z0-9+/=]+$/, 'The signature did not come through'),
+      managerPin: Pin.optional(),
+    }).strict().parse(req.body);
+    return withTx(pool, ctxOf(req), async (c) => {
+      const prior = (await c.query<{ amount_pence: number }>(`select amount_pence from room_charge where id = $1`, [b.idempotencyKey])).rows[0];
+      if (prior) {
+        if (prior.amount_pence !== b.amountPence) throw new HttpError(409, 'key_reused', 'That request key was already used');
+        return loadOrder(c, orderId);
+      }
+      const held = (await c.query(`select 1 from card_hold where order_id = $1 and status = 'held'`, [b.roomOrderId])).rowCount;
+      const approver = held ? null : await opts.managerFor(c, req, b.managerPin);
+      await c.query(
+        `insert into room_charge (id, from_order_id, room_order_id, site_id, amount_pence, signature, guest, staff_id, approved_by)
+         values ($1, $2, $3, app_site(), $4, $5, '', app_staff(), $6)`,
+        [b.idempotencyKey, orderId, b.roomOrderId, b.amountPence, b.signature, approver]);
+      await c.query(
+        `insert into payment (order_id, site_id, idempotency_key, tender, amount_pence, tendered_pence, provider_ref, taken_by, taken_device)
+         values ($1, app_site(), $2, 'room', $3, $3, $4, app_staff(), app_device())`, [orderId, b.idempotencyKey, b.amountPence, b.idempotencyKey]);
+      return loadOrder(c, orderId);
+    });
+  });
+
+  // The guest's signature for a room charge, to show them at check-out.
+  app.get('/v1/room-charges/:id/signature', async (req) => {
+    const id = Uuid.parse((req.params as { id: string }).id);
+    const r = (await withTx(pool, ctxOf(req), (c) => c.query<{ signature: string }>(`select signature from room_charge where id = $1`, [id]))).rows[0];
+    if (!r) throw new HttpError(404, 'not_found', 'Room charge not found');
+    return r;
+  });
+
   // Let a hold go without taking it (e.g. the guest paid another way). Manager only.
   app.post('/v1/orders/:id/hold/release', async (req) => {
     const orderId = Uuid.parse((req.params as { id: string }).id);

@@ -3,7 +3,7 @@
 import { Doc, type Language } from './escpos.js';
 
 /** How each way of paying is named on receipts and reports. */
-export const tenderName = (t: string) => ({ card: 'Card', cash: 'Cash', giftcard: 'Gift card', prepaid: 'Leat prepaid', elsewhere: 'Paid elsewhere' } as Record<string, string>)[t] ?? t;
+export const tenderName = (t: string) => ({ card: 'Card', cash: 'Cash', giftcard: 'Gift card', prepaid: 'Leat prepaid', elsewhere: 'Paid elsewhere', room: 'Charged to room' } as Record<string, string>)[t] ?? t;
 
 export interface TicketLine { qty: number; name: string; note: string | null; course: string; called: boolean; mods?: string[]; allergens?: string[]; seat?: number | null }
 export interface TicketInfo {
@@ -93,6 +93,10 @@ export interface ReceiptData {
   site: ReceiptSite; table: string; server: string; at: Date; final: boolean; orderRef: string; training?: boolean;
   lines: ReceiptLine[]; discounts?: { name: string; pence: number }[]; itemsPence: number; servicePence: number; serviceBp: number; totalPence: number;
   payments: { tender: string; amount_pence: number; change_pence: number }[];
+  /** Bills charged to this room (their VAT is on their own receipts). */
+  roomCharges?: { label: string; pence: number }[];
+  /** This bill was charged to a room. */
+  chargedToRoom?: string | null;
   language: Language; columns: number;
 }
 
@@ -141,6 +145,10 @@ export function receiptTicket(r: ReceiptData): Buffer {
   d.rule().pair('Items', gbp(r.itemsPence));
   for (const x of r.discounts ?? []) d.pair(x.name, `-${gbp(x.pence)}`);
   if (r.servicePence > 0) d.pair(`Service charge ${r.serviceBp / 100}% (optional)`, gbp(r.servicePence));
+  if (r.roomCharges?.length) {
+    d.rule().text('Charged to the room');
+    for (const x of r.roomCharges) d.pair(x.label, gbp(x.pence));
+  }
   d.bold(true).tall(true).pair(r.final ? 'TOTAL PAID' : 'TOTAL TO PAY', gbp(r.totalPence)).tall(false).bold(false);
   for (const p of r.payments) {
     d.pair(tenderName(p.tender), gbp(p.amount_pence + p.change_pence));
@@ -151,6 +159,8 @@ export function receiptTicket(r: ReceiptData): Buffer {
     d.pair(`${letter.get(`${v.code}:${v.rate_bp}`)} ${rateLabel(v.code, v.rate_bp)} on ${gbp(v.gross)}`, `VAT ${gbp(v.vat)}`);
   }
   if (r.servicePence > 0) d.text('Service charge is optional and has no VAT.');
+  if (r.roomCharges?.length) d.text('Bills charged to the room show their VAT on their own receipts.');
+  if (r.chargedToRoom) d.feed(1).text(`Charged to Room ${r.chargedToRoom}, signed by the guest.`);
   if (!r.final || r.training) d.feed(1).align('centre').bold(true).text(r.training ? 'TRAINING - NOT A RECEIPT' : 'This is not a VAT receipt').bold(false).align('left');
   if (r.site.receipt_footer) d.feed(1).align('centre').text(r.site.receipt_footer).align('left');
   return d.cut().build();

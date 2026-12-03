@@ -50,7 +50,10 @@ export interface Order {
   licence_override_by?: number | null; age_checked_by?: number | null; closed_at?: string | null;
   leat_contact_uuid?: string | null; leat_contact_label?: string | null; elsewhere_left_pence?: number;
   room_guest?: string | null; room_booking_ref?: string | null; hold?: CardHold | null;
+  room_charges?: { id: string; amount_pence: number; created_at: string; bill_ref: string; from_label: string; from_type: string }[];
+  charged_to_room?: string | null;
 }
+export interface OpenRoom { id: string; room: string; guest: string; card_held: boolean }
 export interface CardHold { id: string; status: string; asked_pence: number; held_pence: number; captured_pence?: number; expires_at: string; detail?: string | null; prompt?: string | null }
 export interface HoldResult { hold: CardHold | null; order: Order }
 export type FoodCourse = 'small' | 'large' | 'dessert';
@@ -254,6 +257,12 @@ export const api = {
   holdStatus: (holdId: string) => call<HoldResult>('GET', `/v1/holds/${holdId}`),
   holdCancel: (holdId: string) => call<HoldResult>('POST', `/v1/holds/${holdId}/cancel`),
   holdSignature: (holdId: string, accepted: boolean) => call<HoldResult>('POST', `/v1/holds/${holdId}/signature`, { accepted }),
+  rooms: () => call<{ rooms: OpenRoom[] }>('GET', '/v1/rooms'),
+  chargeToRoom: (orderId: string, p: { roomOrderId: string; amountPence: number; signature: string; managerPin?: string }) => {
+    const idempotencyKey = crypto.randomUUID();
+    return retrying(() => call<Order>('POST', `/v1/orders/${orderId}/charge-to-room`, { idempotencyKey, ...p }));
+  },
+  roomChargeSignature: (id: string) => call<{ signature: string }>('GET', `/v1/room-charges/${id}/signature`),
   holdTake: (orderId: string) => call<{ order: Order; notice?: string }>('POST', `/v1/orders/${orderId}/hold/take`),
   holdRelease: (orderId: string, reason: string, managerPin?: string) => call<Order>('POST', `/v1/orders/${orderId}/hold/release`, { reason, ...(managerPin ? { managerPin } : {}) }),
   close: (orderId: string) => call<Order>('POST', `/v1/orders/${orderId}/close`),
@@ -286,7 +295,7 @@ export const REFUSAL_REASONS: { id: string; label: string }[] = [
 export const canApprove = (r: Role) => r !== 'team';
 
 /** How each way of paying is named on screen. */
-export const tenderName = (t: string) => ({ card: 'Card', cash: 'Cash', giftcard: 'Gift card', prepaid: 'Leat prepaid', elsewhere: 'Paid elsewhere' } as Record<string, string>)[t] ?? t;
+export const tenderName = (t: string) => ({ card: 'Card', cash: 'Cash', giftcard: 'Gift card', prepaid: 'Leat prepaid', elsewhere: 'Paid elsewhere', room: 'Charged to room' } as Record<string, string>)[t] ?? t;
 export const PAID_VIA: { id: string; label: string }[] = [
   { id: 'booking_com', label: 'Booking.com' }, { id: 'expedia', label: 'Expedia' }, { id: 'eviivo', label: 'eviivo (paid online)' },
   { id: 'bank_transfer', label: 'Bank transfer' }, { id: 'other', label: 'Other' },

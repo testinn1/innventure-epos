@@ -177,6 +177,16 @@ Dojo returns whatever is not taken. Letting a hold go untaken needs a manager. L
 and their expiry are on the Accommodation page. Check pre-authorisation, raising a hold,
 capture and reversal on the Dojo test account before going live.
 
+### Charge to room
+
+On the pay screen, **Charge to room** puts what is left on a table or bar bill onto a checked-in
+room: staff pick the room (the guest's name shows), the guest signs on the till, and the room
+bill collects it at check-out. The sale and its service charge stay on the original bill (VAT,
+IndiCater, Workforce and tronc see it there once); the room bill adds no service of its own, so
+the room itself never carries service charge. A room with no card held needs a manager to allow
+it. Charged bills cannot be refunded or reopened on the till: adjust the room bill instead. The
+room bill and its receipt list each charged bill, and the signature can be shown to the guest.
+
 ## Alcohol and licensed hours
 
 Products marked as alcohol get the Challenge 25 prompt and the licensed-hours block. Running

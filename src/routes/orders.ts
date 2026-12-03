@@ -144,7 +144,15 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
     const hold = (await c.query(
       `select id, status, asked_pence, held_pence, captured_pence, expires_at from card_hold where order_id = $1
         order by created_at desc limit 1`, [id])).rows[0] ?? null;
-    return { ...o.rows[0], elsewhere_left_pence: elsewhere, hold, next_course: next.rows[0]?.course ?? null, lines: lines.rows, payments: payments.rows, refunds: refunds.rows, discounts: discounts.rows };
+    const roomCharges = (await c.query(
+      `select rc.id, rc.amount_pence, rc.created_at, s.code || '-' || f.bill_no as bill_ref,
+              coalesce(f.table_label, initcap(f.order_type)) as from_label, f.order_type as from_type
+         from room_charge rc join guest_order f on f.id = rc.from_order_id join site s on s.id = f.site_id
+        where rc.room_order_id = $1 order by rc.created_at`, [id])).rows;
+    const chargedTo = (await c.query(
+      `select rc.room_order_id, r.table_label as room from room_charge rc join guest_order r on r.id = rc.room_order_id
+        where rc.from_order_id = $1 order by rc.created_at limit 1`, [id])).rows[0] ?? null;
+    return { ...o.rows[0], elsewhere_left_pence: elsewhere, hold, room_charges: roomCharges, charged_to_room: chargedTo?.room ?? null, next_course: next.rows[0]?.course ?? null, lines: lines.rows, payments: payments.rows, refunds: refunds.rows, discounts: discounts.rows };
   }
 
   const cards = cardRoutes(app, { pool, dojo, ctxOf, loadOrder, managerFor });
@@ -524,6 +532,9 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
       itemsPence: order.items_pence as number, servicePence: order.service_pence as number, serviceBp: order.service_charge_bp as number,
       totalPence: order.due_pence as number,
       payments: order.payments.map((p) => ({ tender: p.tender as string, amount_pence: p.amount_pence as number, change_pence: p.change_pence as number })),
+      roomCharges: ((order.room_charges ?? []) as { bill_ref: string; from_label: string; from_type: string; amount_pence: number }[])
+        .map((x) => ({ label: `${x.from_type === 'table' && /^\d+$/.test(x.from_label) ? `Table ${x.from_label}` : x.from_label} ${x.bill_ref}`, pence: x.amount_pence })),
+      chargedToRoom: (order.charged_to_room as string | null) ?? null,
     };
   }
 

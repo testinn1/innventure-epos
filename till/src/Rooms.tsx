@@ -165,3 +165,116 @@ export function AddHold({ order, error, onStart, onCancel }: { order: Order; err
     </div></div>
   );
 }
+
+/** A signature box: the guest signs with a finger or stylus. */
+export function SignaturePad({ onChange }: { onChange: (png: string | null) => void }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const drawing = useRef(false);
+  const strokes = useRef(0);
+  useEffect(() => {
+    const c = ref.current!;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.strokeStyle = '#111';
+  }, []);
+  const at = (e: React.PointerEvent) => {
+    const r = ref.current!.getBoundingClientRect();
+    return [(e.clientX - r.left) * (ref.current!.width / r.width), (e.clientY - r.top) * (ref.current!.height / r.height)] as const;
+  };
+  const down = (e: React.PointerEvent) => {
+    drawing.current = true; ref.current!.setPointerCapture(e.pointerId);
+    const ctx = ref.current!.getContext('2d')!; const [x, y] = at(e); ctx.beginPath(); ctx.moveTo(x, y);
+  };
+  const move = (e: React.PointerEvent) => {
+    if (!drawing.current) return;
+    const ctx = ref.current!.getContext('2d')!; const [x, y] = at(e); ctx.lineTo(x, y); ctx.stroke();
+  };
+  const up = () => {
+    if (!drawing.current) return;
+    drawing.current = false; strokes.current++;
+    onChange(strokes.current > 0 ? ref.current!.toDataURL('image/png') : null);
+  };
+  const clear = () => {
+    const c = ref.current!; const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); strokes.current = 0; onChange(null);
+  };
+  return (
+    <div className="sign-box">
+      <canvas ref={ref} width={600} height={200} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerLeave={up} />
+      <button className="btn small-btn" onClick={clear}>Clear</button>
+    </div>
+  );
+}
+
+/** Charge what is left on a bill to a guest's room. The guest checks the bill and signs. */
+export function ChargeToRoom({ me, order, amount, error, onCharge, onCancel }: {
+  me: Me; order: Order; amount: number; error: string | null; onCancel: () => void;
+  onCharge: (p: { roomOrderId: string; amountPence: number; signature: string; managerPin?: string }) => void;
+}) {
+  const [rooms, setRooms] = useState<import('./api').OpenRoom[] | null>(null);
+  const [room, setRoom] = useState<import('./api').OpenRoom | null>(null);
+  const [sig, setSig] = useState<string | null>(null);
+  const [pin, setPin] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  useEffect(() => { api.rooms().then((r) => setRooms(r.rooms)).catch((e) => setLoadError(errText(e))); }, []);
+  const manager = me.staff.role === 'manager' || me.staff.role === 'admin';
+  const go = () => {
+    if (!room || !sig) return;
+    if (!room.card_held && !manager) { setPin(true); return; }
+    onCharge({ roomOrderId: room.id, amountPence: amount, signature: sig });
+  };
+  if (pin && room && sig) return <div className="overlay"><div className="dialog"><PinPad title="Manager PIN" hint={`Room ${room.room} has no card held. Allow charging ${money(amount)}?`} error={error}
+    onSubmit={(p) => onCharge({ roomOrderId: room.id, amountPence: amount, signature: sig, managerPin: p })} onCancel={() => setPin(false)} /></div></div>;
+  return (
+    <div className="overlay"><div className="dialog charge-room">
+      <div className="pin-title">Charge {money(amount)} to a room</div>
+      {(error || loadError) && <div className="pin-error" role="alert">{error ?? loadError}</div>}
+      {!room ? (
+        <>
+          <div className="pin-hint">Which room? Check the guest's name with them.</div>
+          <div className="list-btns">
+            {rooms?.length === 0 && <div className="muted">No rooms are checked in.</div>}
+            {rooms?.map((r) => (
+              <button key={r.id} className="btn wide" onClick={() => setRoom(r)}>
+                Room {r.room} · {r.guest} <span className="muted">{r.card_held ? 'card held' : 'no card held: manager needed'}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="pin-hint">Room {room.room} · <b>{room.guest}</b>. Ask the guest to check the bill (print it if they want to see it; service charge included) and sign below.</div>
+          <SignaturePad onChange={setSig} />
+          <div className="muted small">Signed for {money(amount)}, to pay when they check out.</div>
+        </>
+      )}
+      <div className="row-btns">
+        <button className="btn wide" onClick={room ? () => { setRoom(null); setSig(null); } : onCancel}>Back</button>
+        {room && <button className="btn primary wide" disabled={!sig} onClick={go}>Charge to Room {room.room}</button>}
+      </div>
+    </div></div>
+  );
+}
+
+/** Bills charged to this room, with the guest's signature for each. */
+export function RoomCharges({ order }: { order: Order }) {
+  const [shown, setShown] = useState<{ id: string; png: string } | null>(null);
+  if (!order.room_charges?.length) return null;
+  return (
+    <div className="room-charges">
+      <div className="side-head">Charged to the room</div>
+      {order.room_charges.map((c) => (
+        <div key={c.id} className="row">
+          <span>{c.from_type === 'table' && /^\d+$/.test(c.from_label) ? `Table ${c.from_label}` : c.from_label} · {c.bill_ref}
+            <button className="link-btn" onClick={() => api.roomChargeSignature(c.id).then((r) => setShown({ id: c.id, png: r.signature })).catch(() => {})}>signed</button></span>
+          <span>{money(c.amount_pence)}</span>
+        </div>
+      ))}
+      {shown && <div className="overlay" onClick={() => setShown(null)}><div className="dialog centre-text">
+        <div className="pin-title">Guest's signature</div>
+        <img src={shown.png} alt="Guest's signature" className="sign-img" />
+        <button className="btn wide" onClick={() => setShown(null)}>Close</button>
+      </div></div>}
+    </div>
+  );
+}
