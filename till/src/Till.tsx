@@ -425,7 +425,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         </div>
       )}
 
-      {modal?.kind === 'void' && order && <VoidLine me={me} line={modal.line} error={modalError} onCancel={() => setModal(null)}
+      {modal?.kind === 'void' && order && <VoidLine me={me} line={modal.line} order={order} error={modalError} onCancel={() => setModal(null)}
         onVoid={(reason, pin) => runInModal(async () => { setOrder(await api.voidLine(order.id, modal.line.id, reason, pin)); setModal(null); refreshOrders(); })} />}
 
       {modal?.kind === 'nosale' && <NoSale me={me} error={modalError} onCancel={() => setModal(null)}
@@ -767,7 +767,26 @@ function ReasonThenApproval({ me, title, reasons, error, onConfirm, onCancel }: 
   );
 }
 
-function VoidLine({ me, line, error, onVoid, onCancel }: { me: Me; line: Line; error: string | null; onVoid: (reason: string, pin?: string) => void; onCancel: () => void }) {
+function VoidLine({ me, line, order, error, onVoid, onCancel }: { me: Me; line: Line; order: Order; error: string | null; onVoid: (reason: string, pin?: string) => void; onCancel: () => void }) {
+  // Money already taken can't be voided away: the bill would be paid more than it costs.
+  // Then the way is to take the rest, close the bill, and refund the item (a manager approves).
+  const left = order.due_pence - order.paid_pence;
+  const lineDue = Math.round(line.line_total_pence * (1 + (order.service_charge_bp ?? 0) / 10000));
+  if ((order.paid_pence > 0 && lineDue > left) || (error ?? '').includes('more paid than the bill')) {
+    return (
+      <div className="overlay">
+        <div className="dialog">
+          <div className="pin-title">Can't void {line.qty} × {line.name}</div>
+          <div className="pin-hint">{money(order.paid_pence)} has already been paid on this bill, and only {money(Math.max(0, left))} is left to pay. Voiding this item would leave the customer paid more than the bill.</div>
+          <ol className="void-steps">
+            <li>Take the {money(Math.max(0, left))} left to pay, so the bill closes.</li>
+            <li>Tap <b>Bills</b> at the top (supervisor or manager), pick this bill and refund {money(lineDue)} for {line.name}. A manager approves the refund.</li>
+          </ol>
+          <button className="btn primary wide" onClick={onCancel}>OK</button>
+        </div>
+      </div>
+    );
+  }
   return <ReasonThenApproval me={me} error={error} title={`Void ${line.qty} × ${line.name}`} reasons={VOID_REASONS} onConfirm={onVoid} onCancel={onCancel} />;
 }
 
