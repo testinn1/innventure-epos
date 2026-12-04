@@ -19,7 +19,7 @@ import { clockRoutes } from './routes/clock.js';
 import { makeWorkforce, sendClockEvents, sendDemand, type Workforce } from './integrations/workforce.js';
 import { adminRoutes } from './routes/admin.js';
 import { syncRoutes } from './routes/sync.js';
-import { pullMaster } from './sync/site.js';
+import { pullMaster, pushTrading } from './sync/site.js';
 import { hubRoutes } from './routes/hub.js';
 import { kitchenRoutes } from './routes/kitchen.js';
 import { orderRoutes } from './routes/orders.js';
@@ -150,6 +150,8 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo |
   if (!cloud && cfg.MASTER_SYNC_SECONDS > 0) {
     // Products, prices, staff and settings from the cloud.
     jobs.push(everyLocked(pool, 'Master data', cfg.MASTER_SYNC_SECONDS * 1000, () => pullMaster(cfg, app.log), warn));
+    // What the site trades goes up every 5 seconds; while the line is down it waits in the queue.
+    jobs.push(everyLocked(pool, 'Upload', 5000, () => pushTrading(cfg, app.log), warn));
   }
   if (cloud && leat && cfg.INDICATER_SYNC_SECONDS > 0) {
     // Points, voucher redemptions and reversals go to Leat every 30 seconds.

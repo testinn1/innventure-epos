@@ -168,4 +168,8 @@ an append-only journal.
 | Recording a made-up PIN for a manager so it works at a site server | Site PIN lookups are written only by `store_site_pins`, which needs the person's real PIN; the API role cannot write the table | `029_site_servers.sql` |
 | The site's own lock-outs and signed-in sessions are wiped by a cloud update | Only the cloud's columns are copied onto devices | `MASTER_TABLES` |
 | The API on a site PC reads the site's keys | They are in a table only the local database owner can read | `site_key` |
+| History rewritten on a site PC (a void or refund edited out of the journal) | The site's journal goes to the cloud entry by entry; each must join on to the last one held for that site and its hash must match its contents, and an entry already held can never change. Anything else is refused and the site's uploads stop until Home Office looks | `sync_apply` in `030_site_upload.sql` |
+| A site PC sends bills, payments or prices for another site, or price lists at all | Every uploaded row must carry the sender's own site, and only trading tables are accepted | `sync_apply` |
+| A bill closed on a site with payments that don't match what it cost | Flagged for Home Office on arrival | `sync_flag` |
+| Sales lost when the line drops mid-upload | Rows leave the site's queue only after the cloud has stored them; sending twice changes nothing | `pushTrading` |
 

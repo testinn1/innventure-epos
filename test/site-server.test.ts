@@ -9,7 +9,7 @@ import { buildApp } from '../src/app.js';
 import { loadConfig, type Config } from '../src/config.js';
 import { createPool } from '../src/db/pool.js';
 import { migrate } from '../src/db/migrate.js';
-import { loadSiteKeys, pullMaster } from '../src/sync/site.js';
+import { loadSiteKeys, pullMaster, pushTrading } from '../src/sync/site.js';
 import { ADMIN_URL, FILE_DB, testEnv } from './env.js';
 import { cfg, device, fakeDojo, getApp, owner, pool, staff } from './helpers.js';
 
@@ -158,5 +158,99 @@ describe('site server', () => {
     // A site server set up for the Rusty Gun refuses anything else, even from a genuine cloud.
     const wrong = { ...siteCfg, CLOUD_DEVICE_TOKEN: other };
     await expect(pullMaster(wrong, quiet)).rejects.toThrow(/OCB, not RUSTY/);
+  });
+});
+
+describe('site server sends what it trades to the cloud', () => {
+  async function sale(qty = 1) {
+    const person = await staff('RUSTY', 'manager');
+    const t = await device('RUSTY');
+    await pullMaster(siteCfg, quiet);
+    const session = (await onSite(t.token, 'POST', '/v1/auth/pin', { pin: person.pin })).json().session;
+    const o = (await onSite(t.token, 'POST', '/v1/orders', { orderType: 'bar' }, session)).json();
+    const bill = (await onSite(t.token, 'POST', `/v1/orders/${o.id}/lines`, { idempotencyKey: randomUUID(), plu: COKE, qty }, session)).json();
+    const paid = await onSite(t.token, 'POST', `/v1/orders/${o.id}/payments`, { idempotencyKey: randomUUID(), tender: 'cash', amountPence: bill.due_pence, tenderedPence: bill.due_pence }, session);
+    expect(paid.statusCode).toBe(200);
+    expect((await onSite(t.token, 'POST', `/v1/orders/${o.id}/close`, undefined, session)).statusCode).toBe(200);
+    return { id: o.id as string, due: bill.due_pence as number, t, session, person };
+  }
+  const siteDb = async <T>(fn: (c: pg.Client) => Promise<T>) => {
+    const c = new pg.Client({ connectionString: SITE_OWNER }); await c.connect();
+    try { return await fn(c); } finally { await c.end(); }
+  };
+
+  it('a sale on the site arrives in the cloud, journal checked, queued for IndiCater', async () => {
+    const s = await sale(2);
+    expect(await pushTrading(siteCfg, quiet)).toBeGreaterThan(0);
+    const o = (await owner.query(`select status, site_id from guest_order where id = $1`, [s.id])).rows[0];
+    expect(o.status).toBe('closed');
+    expect((await owner.query(`select order_paid($1) as p, order_due($1) as d`, [s.id])).rows[0]).toEqual({ p: s.due, d: s.due });
+    expect((await owner.query(`select count(*)::int as n from order_line where order_id = $1`, [s.id])).rows[0].n).toBe(1);
+    expect((await owner.query(`select status from indicater_outbox where order_id = $1`, [s.id])).rows[0]?.status).toBe('pending');
+    const siteSeq = await siteDb(async (c) => (await c.query(`select max(seq)::int as n from journal`)).rows[0].n);
+    expect((await owner.query(`select max(seq)::int as n from site_journal where site_id = $1`, [o.site_id])).rows[0].n).toBe(siteSeq);
+    expect((await owner.query(`select count(*)::int as n from sync_flag`)).rows[0].n).toBe(0);
+    // Nothing left to send; sending the journal again changes nothing.
+    expect(await pushTrading(siteCfg, quiet)).toBe(0);
+    await siteDb((c) => c.query(`update site_key set value = '0' where name = 'journal_sent'`));
+    expect(await pushTrading(siteCfg, quiet)).toBeGreaterThan(0);
+  });
+
+  it('keeps the queue while the cloud cannot be reached, and sends it when it can', async () => {
+    const s = await sale();
+    const away = { ...siteCfg, CLOUD_URL: 'http://127.0.0.1:9' };
+    await expect(pushTrading(away, quiet)).rejects.toThrow();
+    expect((await owner.query(`select 1 from guest_order where id = $1`, [s.id])).rowCount).toBe(0);
+    await pushTrading(siteCfg, quiet);
+    expect((await owner.query(`select status from guest_order where id = $1`, [s.id])).rows[0].status).toBe('closed');
+  });
+
+  it('refunds and reopened bills reach IndiCater\'s queue in the cloud', async () => {
+    const s = await sale(3);
+    await pushTrading(siteCfg, quiet);
+    await owner.query(`update indicater_outbox set status = 'sent' where order_id = $1`, [s.id]);
+    const pay = (await onSite(s.t.token, 'GET', `/v1/orders/${s.id}`, undefined, s.session)).json().payments[0];
+    const refund = await onSite(s.t.token, 'POST', `/v1/orders/${s.id}/refunds`, { idempotencyKey: randomUUID(), paymentId: pay.id, amountPence: 100, reason: 'Flat drink' }, s.session);
+    expect(refund.statusCode).toBe(200);
+    await pushTrading(siteCfg, quiet);
+    expect((await owner.query(`select status from indicater_outbox where order_id = $1`, [s.id])).rows[0].status).toBe('pending');
+    expect((await owner.query(`select amount_pence, status from refund where order_id = $1`, [s.id])).rows[0]).toEqual({ amount_pence: 100, status: 'done' });
+  });
+
+  it('refuses a journal rewritten on the site PC, and entries that are not genuine', async () => {
+    await sale();
+    await pushTrading(siteCfg, quiet);
+    // Someone with the site PC's database rewrites history and makes it send everything again.
+    await siteDb(async (c) => {
+      await c.query('begin');
+      await c.query('set local session_replication_role = replica');
+      await c.query(`update journal set data = '{"edited": true}' where seq = (select max(seq) from journal)`);
+      await c.query('commit');
+      await c.query(`update site_key set value = '0' where name = 'journal_sent'`);
+    });
+    await expect(pushTrading(siteCfg, quiet)).rejects.toThrow(/409.*(not genuine|changed since it was sent)/);
+    // A made-up entry on the end is refused too.
+    const hub = { 'x-device-token': hubToken, 'content-type': 'application/json' };
+    const last = (await owner.query(`select seq, hash from site_journal where site_id = (select id from site where code = 'RUSTY') order by seq desc limit 1`)).rows[0];
+    const fake = { seq: Number(last.seq) + 1, at: new Date().toISOString(), site_id: 3, device_id: null, actor_staff_id: null, approver_staff_id: null,
+      event: 'payment.cash', data: {}, prev_hash: `\\x${last.hash.toString('hex')}`, hash: `\\x${'00'.repeat(32)}` };
+    const r = await cloud.inject({ method: 'POST', url: '/v1/sync/upload', headers: hub, payload: { journal: [fake] } });
+    expect(r.statusCode).toBe(409);
+    expect(r.body).toMatch(/not genuine/);
+  });
+
+  it('refuses rows for another site, and tables a site may not send', async () => {
+    const hub = { 'x-device-token': hubToken, 'content-type': 'application/json' };
+    const ocb = (await owner.query(`select id from site where code = 'OCB'`)).rows[0].id;
+    const other = await cloud.inject({ method: 'POST', url: '/v1/sync/upload', headers: hub,
+      payload: { tables: { cash_movement: [{ id: randomUUID(), site_id: ocb, kind: 'float', amount_pence: 1 }] } } });
+    expect(other.statusCode).toBe(409);
+    expect(other.body).toMatch(/another site/);
+    const prices = await cloud.inject({ method: 'POST', url: '/v1/sync/upload', headers: hub,
+      payload: { tables: { site_product: [{ site_id: 3, product_id: 1, price_pence: 1 }] } } });
+    expect(prices.statusCode).toBe(409);
+    expect(prices.body).toMatch(/cannot send site_product/);
+    const t = await device('RUSTY');
+    expect((await cloud.inject({ method: 'POST', url: '/v1/sync/upload', headers: { 'x-device-token': t.token }, payload: {} })).statusCode).toBe(403);
   });
 });

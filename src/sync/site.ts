@@ -17,6 +17,8 @@ export async function loadSiteKeys(cfg: Config): Promise<boolean> {
   await c.connect();
   try {
     await c.query(`insert into site_key (name, value) values ('session', $1) on conflict (name) do nothing`, [randomBytes(48).toString('base64')]);
+    // From now on every trading change here is noted for the cloud (see sync_track in 030_site_upload.sql).
+    await c.query(`insert into site_key (name, value) values ('mode', 'site') on conflict (name) do nothing`);
     const keys = new Map((await c.query<{ name: string; value: string }>(`select name, value from site_key`)).rows.map((r) => [r.name, r.value]));
     cfg.SESSION_SIGNING_KEY = keys.get('session')!;
     if (keys.get('pin') && keys.get('device')) {
@@ -49,6 +51,67 @@ export async function pullMaster(cfg: Config, log: Log): Promise<'updated' | 'un
     await loadSiteKeys(cfg);
     log.info({ version: snap.version }, 'master data updated from the cloud');
     return 'updated';
+  } finally {
+    await c.end();
+  }
+}
+
+const BATCH = 500;
+
+/**
+ * Sends what this site has traded since last time (rows and journal) to the cloud. Rows are
+ * taken off the queue only once the cloud has stored them, so nothing is lost if the line
+ * drops halfway; sending the same thing twice changes nothing. Returns how many rows went.
+ */
+export async function pushTrading(cfg: Config, log: Log): Promise<number> {
+  const c = new pg.Client({ connectionString: cfg.DATABASE_OWNER_URL });
+  await c.connect();
+  try {
+    let sent = 0;
+    for (;;) {
+      const queued = (await c.query<{ seq: string; tbl: string; pk: Record<string, unknown>; op: string }>(
+        `select seq, tbl, pk, op from sync_out order by seq limit ${BATCH}`)).rows;
+      const acked = Number((await c.query<{ value: string }>(`select value from site_key where name = 'journal_sent'`)).rows[0]?.value ?? 0);
+      const journal = (await c.query(`select to_jsonb(j) as j from journal j where seq > $1 order by seq limit ${BATCH}`, [acked])).rows.map((r) => r.j);
+      if (!queued.length && !journal.length) return sent;
+
+      const tables: Record<string, unknown[]> = {};
+      const deletes: Record<string, unknown[]> = {};
+      const seen = new Set<string>();
+      for (const q of [...queued].reverse()) {           // newest first: the row as it is now
+        const key = `${q.tbl}:${JSON.stringify(q.pk)}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const cols = Object.keys(q.pk);
+        const row = (await c.query(`select to_jsonb(t) as r from "${q.tbl}" t where ${cols.map((k, i) => `"${k}"::text = $${i + 1}`).join(' and ')}`,
+          cols.map((k) => String(q.pk[k])))).rows[0]?.r;
+        if (row) (tables[q.tbl] ??= []).push(row);
+        else (deletes[q.tbl] ??= []).push(q.pk);
+      }
+      const res = await fetch(new URL('/v1/sync/upload', cfg.CLOUD_URL), {
+        method: 'POST',
+        headers: { 'x-device-token': cfg.CLOUD_DEVICE_TOKEN!, 'content-type': 'application/json' },
+        body: JSON.stringify({ tables, deletes, journal }),
+        signal: AbortSignal.timeout(60_000),
+      });
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        throw new Error(`The cloud refused the upload (${res.status}): ${body.slice(0, 300)}`);
+      }
+      // Stored: take exactly what was sent off the queue.
+      await c.query('begin');
+      if (queued.length) await c.query(`delete from sync_out where seq <= $1`, [queued[queued.length - 1]!.seq]);
+      if (journal.length) {
+        await c.query(`insert into site_key (name, value) values ('journal_sent', $1) on conflict (name) do update set value = excluded.value`,
+          [String((journal[journal.length - 1] as { seq: number }).seq)]);
+      }
+      await c.query('commit');
+      sent += queued.length + journal.length;
+      if (queued.length < BATCH && journal.length < BATCH) {
+        log.info({ sent }, 'trading sent to the cloud');
+        return sent;
+      }
+    }
   } finally {
     await c.end();
   }
