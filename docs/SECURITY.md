@@ -159,3 +159,13 @@ an append-only journal.
 | Dodging rate limits by inventing device tokens | Enrolling and back-office sign-in count per address; a ceiling per address applies whatever token is sent | `ipOnly`, `src/app.ts` |
 | Someone not signed in makes the back office parse a big upload or call another system | The back office checks the manager's session before the request body is read | `adminRoutes` onRequest |
 
+## Site servers (offline mode, phase 1 of 6)
+
+| What could go wrong | What stops it | Where |
+|---|---|---|
+| A stolen site PC reveals every PIN in the company | A site server only holds keys derived for its own site and the lookups made with them; the company-wide PIN, device and session keys never leave the cloud | `siteKeyOf`, `src/sync/master.ts` |
+| A site server, or anyone with its secret, reads another site's staff or prices | The cloud builds the copy from the caller's own site only, and the site server refuses a copy for any other site | `/v1/sync/master`, `pullMaster` |
+| Recording a made-up PIN for a manager so it works at a site server | Site PIN lookups are written only by `store_site_pins`, which needs the person's real PIN; the API role cannot write the table | `029_site_servers.sql` |
+| The site's own lock-outs and signed-in sessions are wiped by a cloud update | Only the cloud's columns are copied onto devices | `MASTER_TABLES` |
+| The API on a site PC reads the site's keys | They are in a table only the local database owner can read | `site_key` |
+

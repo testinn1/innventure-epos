@@ -2,11 +2,24 @@ import { buildApp } from './app.js';
 import { loadConfig } from './config.js';
 import { createPool } from './db/pool.js';
 
-// The owner's database address is only for the pre-deploy step. Drop it before anything else
-// runs, so it can never reach logs, error reports or anything the API does.
-delete process.env.DATABASE_OWNER_URL;
+// In the cloud the owner's database address is only for the pre-deploy step: drop it before
+// anything else runs, so it can never reach logs, error reports or anything the API does.
+// A site server keeps it, to copy master data in and hold its keys (owner-only).
+if (process.env.EPOS_MODE !== 'site') delete process.env.DATABASE_OWNER_URL;
 
 const cfg = loadConfig();
+if (cfg.EPOS_MODE === 'site') {
+  const { migrate } = await import('./db/migrate.js');
+  const { loadSiteKeys, pullMaster } = await import('./sync/site.js');
+  await migrate(cfg.DATABASE_OWNER_URL!);
+  // First start: wait for the cloud's data. After that it starts at once, online or not.
+  if (!(await loadSiteKeys(cfg))) {
+    for (;;) {
+      try { await pullMaster(cfg, { info: console.log, warn: console.warn }); break; }
+      catch (err) { console.warn('waiting for the cloud', (err as Error).message); await new Promise((r) => setTimeout(r, 10_000)); }
+    }
+  }
+}
 let log: { error: (o: object, msg: string) => void; warn: (o: object, msg: string) => void } = {
   error: (o, msg) => console.error(msg, o), warn: (o, msg) => console.warn(msg, o),
 };

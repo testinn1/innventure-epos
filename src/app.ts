@@ -18,6 +18,8 @@ import { authRoutes } from './routes/auth.js';
 import { clockRoutes } from './routes/clock.js';
 import { makeWorkforce, sendClockEvents, sendDemand, type Workforce } from './integrations/workforce.js';
 import { adminRoutes } from './routes/admin.js';
+import { syncRoutes } from './routes/sync.js';
+import { pullMaster } from './sync/site.js';
 import { hubRoutes } from './routes/hub.js';
 import { kitchenRoutes } from './routes/kitchen.js';
 import { orderRoutes } from './routes/orders.js';
@@ -136,15 +138,24 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo |
       : null;
   const workforce = deps.workforce !== undefined ? deps.workforce
     : cfg.WORKFORCE_TOKEN ? makeWorkforce({ baseUrl: cfg.WORKFORCE_URL, token: cfg.WORKFORCE_TOKEN }) : null;
-  await app.register(adminRoutes, { cfg, pool, dojo, indicater, workforce, leat });
+  // The back office and the head-office jobs only run in the cloud; a site server copies from it.
+  const cloud = cfg.EPOS_MODE === 'cloud';
+  if (cloud) {
+    await app.register(adminRoutes, { cfg, pool, dojo, indicater, workforce, leat });
+    await app.register(syncRoutes, { cfg, pool, auth });
+  }
   // Background jobs. Each runs one at a time, across every copy of the server (see everyLocked).
   const warn = (o: object, msg: string) => app.log.warn(o, msg);
   const jobs: { stop: () => void }[] = [];
-  if (leat && cfg.INDICATER_SYNC_SECONDS > 0) {
+  if (!cloud && cfg.MASTER_SYNC_SECONDS > 0) {
+    // Products, prices, staff and settings from the cloud.
+    jobs.push(everyLocked(pool, 'Master data', cfg.MASTER_SYNC_SECONDS * 1000, () => pullMaster(cfg, app.log), warn));
+  }
+  if (cloud && leat && cfg.INDICATER_SYNC_SECONDS > 0) {
     // Points, voucher redemptions and reversals go to Leat every 30 seconds.
     jobs.push(everyLocked(pool, 'Leat sync', 30_000, () => sendLeatJobs(pool, leat, app.log), warn));
   }
-  if (workforce && cfg.INDICATER_SYNC_SECONDS > 0) {
+  if (cloud && workforce && cfg.INDICATER_SYNC_SECONDS > 0) {
     let lastDemand = 0; // 15-minute demand figures go every 5 minutes
     jobs.push(everyLocked(pool, 'Workforce sync', 30_000, async () => {
       const demandDue = Date.now() - lastDemand > 300_000;
@@ -152,7 +163,7 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo |
       if (demandDue) { lastDemand = Date.now(); await sendDemand(pool, workforce, app.log); }
     }, warn));
   }
-  if (indicater && cfg.INDICATER_SYNC_SECONDS > 0) {
+  if (cloud && indicater && cfg.INDICATER_SYNC_SECONDS > 0) {
     // Sales go to IndiCater every minute; allergens are refreshed every hour.
     let lastAllergens = 0;
     jobs.push(everyLocked(pool, 'IndiCater sync', cfg.INDICATER_SYNC_SECONDS * 1000, async () => {

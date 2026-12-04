@@ -8,7 +8,7 @@
 //   npm run admin -- device:revoke <device-id>
 import { randomInt } from 'node:crypto';
 import pg from 'pg';
-import { enrolmentCode, keyedHash } from './lib/secrets.js';
+import { enrolmentCode, keyedHash , storeSitePins } from './lib/secrets.js';
 import { testTicket } from './print/tickets.js';
 
 const ROLES = ['team', 'supervisor', 'manager', 'admin'];
@@ -45,6 +45,7 @@ export async function createStaff(c: pg.ClientBase, pinPepper: string, name: str
       `insert into staff_site (staff_id, site_id, role) select $1, id, $3 from site where code = $2 returning site_id`,
       [res.rows[0].id, siteCode, role]);
     if (!site.rows[0]) throw new Error(`No site ${siteCode}`);
+    await storeSitePins(c, pinPepper, Number(res.rows[0].id), p);
     return { staffId: Number(res.rows[0].id), pin: p };
   }
   throw new Error('Could not find a free PIN');

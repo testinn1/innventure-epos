@@ -5,13 +5,17 @@ import { MAX_PIN_FAILURES, PIN_LOCK_MINUTES, type Auth } from '../auth.js';
 import type { Config } from '../config.js';
 import { withTx } from '../db/pool.js';
 import { HttpError } from '../lib/errors.js';
-import { keyedHash, randomToken } from '../lib/secrets.js';
+import { keyedHash, randomToken, siteKeyOf, storeSitePins } from '../lib/secrets.js';
 import type pg from 'pg';
 
 const EnrolBody = z.object({ code: z.string().regex(/^[A-Z2-9]{8}$/), }).strict();
 /** Counts by address only: a caller cannot get a fresh allowance by inventing a device token. */
 export const ipOnly = (req: { ip: string }) => `ip-only:${req.ip}`;
 const PinBody = z.object({ pin: z.string().max(8) }).strict();
+
+async function siteCode(c: pg.PoolClient, siteId: number) {
+  return (await c.query<{ code: string }>(`select code from site where id = $1`, [siteId])).rows[0]!.code;
+}
 
 export async function authRoutes(app: FastifyInstance, opts: { cfg: Config; pool: pg.Pool; auth: Auth }) {
   const { cfg, pool, auth } = opts;
@@ -29,6 +33,9 @@ export async function authRoutes(app: FastifyInstance, opts: { cfg: Config; pool
       );
       const d = rows[0];
       if (!d) throw new HttpError(400, 'bad_code', 'That code is wrong or has expired');
+      // The site server's copy of the token check, made with that site's own key.
+      await c.query(`update device set site_token_hash = $2 where id = $1`,
+        [d.id, keyedHash(siteKeyOf(cfg.DEVICE_TOKEN_PEPPER, await siteCode(c, d.site_id), 'device'), token)]);
       await c.query(`select set_config('app.site_id', $1, true), set_config('app.device_id', $2, true)`, [String(d.site_id), d.id]);
       await c.query(`select journal_app_event('device.enrolled', $1)`, [{ device: d.id, name: d.name }]);
       return d;
@@ -73,6 +80,8 @@ export async function authRoutes(app: FastifyInstance, opts: { cfg: Config; pool
       const sessionId = randomUUID();
       // This session replaces whoever was signed in on this till.
       await c.query(`update device set failed_pins = 0, staff_session = $2 where id = $1`, [device.id, sessionId]);
+      // So this person's PIN also works on the site servers they work at.
+      if (cfg.EPOS_MODE === 'cloud') await storeSitePins(c, cfg.PIN_PEPPER, staff.id, pin);
       await c.query(`select journal_app_event('auth.login', $1)`, [{ device: device.id, session: sessionId }]);
       return { kind: 'ok' as const, staff, sessionId };
     });

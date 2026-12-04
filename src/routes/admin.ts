@@ -383,6 +383,8 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
           const clash = await c.query('select 1 from staff where pin_lookup = $1', [keyedHash(cfg.PIN_PEPPER, pin)]);
           if (clash.rowCount) continue;
           await c.query('update staff set pin_lookup = $2 where id = $1', [id, keyedHash(cfg.PIN_PEPPER, pin)]);
+          const { storeSitePins } = await import('../lib/secrets.js');
+          await storeSitePins(c, cfg.PIN_PEPPER, id, pin);
           return { pin };
         }
         throw new HttpError(500, 'server_error', 'Could not find a free PIN');

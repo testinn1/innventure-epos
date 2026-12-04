@@ -4,7 +4,7 @@ import type pg from 'pg';
 import type { Config } from './config.js';
 import { withTx } from './db/pool.js';
 import { HttpError } from './lib/errors.js';
-import { keyedHash, PIN_PATTERN } from './lib/secrets.js';
+import { keyedHash, siteKeyOf, PIN_PATTERN } from './lib/secrets.js';
 
 export type Role = 'team' | 'supervisor' | 'manager' | 'admin';
 export interface DeviceIdentity { id: string; siteId: number; name: string; kind: 'till' | 'kitchen' | 'hub'; station: 'kitchen' | 'bar' | null }
@@ -25,7 +25,8 @@ export const PIN_LOCK_MINUTES = 5;
 export function makeAuth(cfg: Config, pool: pg.Pool) {
   // The session currently signed in on each request's device (read with the device itself).
   const deviceSession = new WeakMap<FastifyRequest, string | null>();
-  const signingKey = Buffer.from(cfg.SESSION_SIGNING_KEY, 'base64');
+  // Read when used: a site server only gets its key once its database is ready.
+  const signingKey = () => Buffer.from(cfg.SESSION_SIGNING_KEY, 'base64');
 
   /** Every till call must come from an enrolled, unrevoked device. */
   async function requireDevice(req: FastifyRequest): Promise<DeviceIdentity> {
@@ -33,14 +34,22 @@ export function makeAuth(cfg: Config, pool: pg.Pool) {
     if (typeof token !== 'string' || token.length < 40 || token.length > 100) {
       throw new HttpError(401, 'device_unknown', 'This device is not enrolled');
     }
+    // A site server that has not had its keys from the cloud yet cannot check anyone.
+    if (!cfg.DEVICE_TOKEN_PEPPER) throw new HttpError(503, 'not_ready', 'This site server is still setting up');
     const hash = keyedHash(cfg.DEVICE_TOKEN_PEPPER, token);
-    const { rows } = await pool.query<{ id: string; site_id: number; name: string; kind: 'till' | 'kitchen' | 'hub'; station: 'kitchen' | 'bar' | null; staff_session: string | null }>(
-      `select d.id, d.site_id, d.name, d.kind, d.station, d.staff_session from device d join site s on s.id = d.site_id
+    const { rows } = await pool.query<{ id: string; site_id: number; name: string; kind: 'till' | 'kitchen' | 'hub'; station: 'kitchen' | 'bar' | null; staff_session: string | null; code: string; needs_site_hash: boolean }>(
+      `select d.id, d.site_id, d.name, d.kind, d.station, d.staff_session, s.code, d.site_token_hash is null as needs_site_hash
+         from device d join site s on s.id = d.site_id
         where d.token_hash = $1 and d.enrolled_at is not null and d.revoked_at is null and s.active`,
       [hash],
     );
     const d = rows[0];
     if (!d) throw new HttpError(401, 'device_unknown', 'This device is not enrolled');
+    // Devices enrolled before site servers existed get their site check the next time they call in.
+    if (cfg.EPOS_MODE === 'cloud' && d.needs_site_hash) {
+      await pool.query(`update device set site_token_hash = $2 where id = $1 and site_token_hash is null`,
+        [d.id, keyedHash(siteKeyOf(cfg.DEVICE_TOKEN_PEPPER, d.code, 'device'), token)]).catch(() => undefined);
+    }
     req.device = { id: d.id, siteId: d.site_id, name: d.name, kind: d.kind, station: d.station };
     deviceSession.set(req, d.staff_session);
     return req.device;
@@ -55,7 +64,7 @@ export function makeAuth(cfg: Config, pool: pg.Pool) {
     if (!header?.startsWith('Bearer ')) throw new HttpError(401, 'signed_out', 'Sign in with your PIN');
     let payload;
     try {
-      ({ payload } = await jwtVerify(header.slice(7), signingKey, {
+      ({ payload } = await jwtVerify(header.slice(7), signingKey(), {
         issuer: ISSUER, audience: AUDIENCE, algorithms: ['HS256'],
       }));
     } catch {
@@ -130,7 +139,7 @@ export function makeAuth(cfg: Config, pool: pg.Pool) {
       .setJti(sessionId)
       .setIssuedAt()
       .setExpirationTime(`${cfg.SESSION_HOURS}h`)
-      .sign(signingKey);
+      .sign(signingKey());
   }
 
   async function requireKitchen(req: FastifyRequest): Promise<DeviceIdentity> {
