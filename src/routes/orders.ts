@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { z } from 'zod';
 import { roleAtLeast, type Auth } from '../auth.js';
-import { withTx, type ActorContext } from '../db/pool.js';
+import { everyLocked, withTx, type ActorContext } from '../db/pool.js';
 import { HttpError } from '../lib/errors.js';
 import type { Dojo } from '../payments/dojo.js';
 import { cardRoutes } from './cards.js';
@@ -200,9 +200,8 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
 
   // If a till is closed mid-payment, the server still finds out from Dojo.
   if (dojo && opts.cardCheckSeconds > 0) {
-    const timer = setInterval(() => { cards.sweep(app.log).catch((e) => app.log.warn(e, 'card check')); }, opts.cardCheckSeconds * 1000);
-    timer.unref();
-    app.addHook('onClose', async () => clearInterval(timer));
+    const job = everyLocked(pool, 'Card check', opts.cardCheckSeconds * 1000, () => cards.sweep(app.log), (o, msg) => app.log.warn(o, msg));
+    app.addHook('onClose', async () => job.stop());
   }
   if (opts.hooks) opts.hooks.cardSweep = (idle) => cards.sweep(app.log, idle);
 

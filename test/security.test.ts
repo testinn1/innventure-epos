@@ -257,6 +257,62 @@ describe('only the right people, on the right tills, at the right site', () => {
     expect(codes.at(-1)).toBe(429);
   });
 
+  it('inventing device tokens does not dodge the limits on enrolling or back-office sign-in', async () => {
+    const { buildApp } = await import('../src/app.js');
+    const strict = await buildApp({ ...cfg, RATE_LIMIT_SCALE: 1 }, pool);
+    const enrol: number[] = [], login: number[] = [];
+    for (let i = 0; i < 12; i++) {
+      const headers = { 'x-device-token': `made-up-token-${i}-${'x'.repeat(40)}` };
+      if (i < 7) enrol.push((await strict.inject({ method: 'POST', url: '/v1/devices/enrol', headers, payload: { code: 'ABCDEFGH' } })).statusCode);
+      login.push((await strict.inject({ method: 'POST', url: '/v1/admin/login', headers: { ...headers, 'x-epos-admin': '1' }, payload: { email: 'nobody@example.com', password: 'wrong-password-123' } })).statusCode);
+    }
+    await strict.close();
+    expect(enrol.at(-1)).toBe(429);
+    expect(login.slice(0, 10).every((c) => c === 401)).toBe(true);
+    expect(login.at(-1)).toBe(429);
+  });
+
+  it('caps requests per address whatever token is claimed', async () => {
+    const { buildApp } = await import('../src/app.js');
+    const strict = await buildApp({ ...cfg, RATE_LIMIT_SCALE: 1 }, pool);
+    let last = 0;
+    for (let i = 0; i < 6002; i++) last = (await strict.inject({ method: 'GET', url: '/v1/menu', headers: { 'x-device-token': `t${i}`.padEnd(45, 'x') } })).statusCode;
+    const health = (await strict.inject({ method: 'GET', url: '/health' })).statusCode;
+    await strict.close();
+    expect(last).toBe(429);
+    expect(health).toBe(200);
+  });
+
+  it('the back office reads nothing from a caller who is not signed in', async () => {
+    const app = await getApp();
+    const headers = { 'x-epos-admin': '1', 'content-type': 'application/json' };
+    // A huge upload is refused on its headers alone: the body is never parsed.
+    const big = await app.inject({ method: 'POST', url: '/v1/admin/import/tevalis', headers, payload: JSON.stringify({ csv: 'x'.repeat(200_000), apply: false }) });
+    expect(big.statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url: '/v1/admin/workforce/match', headers, payload: '{}' })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'GET', url: '/v1/admin/products' })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'GET', url: '/v1/admin/state' })).statusCode).toBe(200);
+  });
+
+  it('background jobs run one at a time, even across two copies of the server', async () => {
+    const { everyLocked } = await import('../src/db/pool.js');
+    let running = 0, most = 0, runs = 0;
+    const job = async () => { running++; most = Math.max(most, running); runs++; await new Promise((r) => setTimeout(r, 150)); running--; };
+    const a = everyLocked(pool, 'test job', 3_600_000, job, () => {});
+    const b = everyLocked(pool, 'test job', 3_600_000, job, () => {});
+    const res = await Promise.all([a.run(), b.run(), a.run()]);
+    a.stop(); b.stop();
+    expect(most).toBe(1);
+    expect(runs).toBe(1);
+    expect(res.filter(Boolean)).toHaveLength(1);
+    expect(await a.run()).toBe(true);   // the lock was let go
+    // A job that throws is logged, not thrown, and lets go of the lock too.
+    const bad = everyLocked(pool, 'test job', 3_600_000, async () => { throw new Error('boom'); }, () => {});
+    expect(await bad.run()).toBe(false);
+    bad.stop();
+    expect(await b.run()).toBe(true);
+  });
+
   it('does not leak internals in errors', async () => {
     const rusty = await till('RUSTY');
     const res = await rusty.call('GET', '/v1/orders/not-a-uuid');

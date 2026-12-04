@@ -150,7 +150,7 @@ export function refundRoutes(app: FastifyInstance, opts: {
     if (r.tender === 'giftcard' || r.tender === 'prepaid') {
       // Back onto the same Leat gift card or prepaid balance.
       try {
-        const tx = await withTx(pool, ctx, (c) => leatRefund(c, leat!, r.paymentId, r.amountPence));
+        const tx = await leatRefund(pool, ctx, leat!, r.paymentId, r.amountPence);
         await withTx(pool, ctx, (c) => c.query(
           `update refund set status = 'done', provider_refund_id = $2 where id = $1 and status = 'pending'`, [r.id, tx]));
       } catch (err) {

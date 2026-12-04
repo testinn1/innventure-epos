@@ -9,13 +9,15 @@ import { keyedHash, randomToken } from '../lib/secrets.js';
 import type pg from 'pg';
 
 const EnrolBody = z.object({ code: z.string().regex(/^[A-Z2-9]{8}$/), }).strict();
+/** Counts by address only: a caller cannot get a fresh allowance by inventing a device token. */
+export const ipOnly = (req: { ip: string }) => `ip-only:${req.ip}`;
 const PinBody = z.object({ pin: z.string().max(8) }).strict();
 
 export async function authRoutes(app: FastifyInstance, opts: { cfg: Config; pool: pg.Pool; auth: Auth }) {
   const { cfg, pool, auth } = opts;
 
   // A new till swaps a one-time code (made by an admin with `npm run device:create`) for its secret.
-  app.post('/v1/devices/enrol', { config: { rateLimit: { max: 5 * cfg.RATE_LIMIT_SCALE, timeWindow: '1 minute' } } }, async (req) => {
+  app.post('/v1/devices/enrol', { config: { rateLimit: { max: 5 * cfg.RATE_LIMIT_SCALE, timeWindow: '1 minute', keyGenerator: ipOnly } } }, async (req) => {
     const { code } = EnrolBody.parse(req.body);
     const token = randomToken();
     const device = await withTx(pool, null, async (c) => {

@@ -9,6 +9,7 @@ import type pg from 'pg';
 import { ZodError } from 'zod';
 import { makeAuth } from './auth.js';
 import type { Config } from './config.js';
+import { everyLocked } from './db/pool.js';
 import { toHttp } from './lib/errors.js';
 import { dojoFromConfig, dojoTestMode } from './payments.js';
 import type { Dojo } from './payments/dojo.js';
@@ -28,6 +29,9 @@ declare module 'fastify' { interface FastifyInstance { cardSweep: (idle?: number
 export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo | null; indicater?: IndiCater | null; workforce?: Workforce | null; mailer?: Mailer | null; leat?: Leat | null } = {}) {
   const app = Fastify({
     bodyLimit: 32 * 1024,
+    // A caller that sends its request too slowly is cut off, so slow connections cannot pile up.
+    requestTimeout: 60_000,
+    connectionTimeout: 120_000,
     // Trust only Railway's own proxy (one hop). Trusting every hop would take the client's
     // address from a header the client can write itself, and let anyone dodge rate limits.
     trustProxy: cfg.NODE_ENV === 'production' ? (_addr: string, hop: number) => hop < 1 : false,
@@ -54,9 +58,25 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo |
   await app.register(rateLimit, {
     max: 600 * cfg.RATE_LIMIT_SCALE,
     timeWindow: '1 minute',
-    // Count per device where there is one, otherwise per address.
+    // Count per device where there is one, otherwise per address. Routes that need no device
+    // (enrolling, back-office sign-in) count per address only: see ipOnly.
     keyGenerator: (req) => (typeof req.headers['x-device-token'] === 'string'
       ? `d:${req.headers['x-device-token'].slice(0, 16)}` : `ip:${req.ip}`),
+  });
+  // A ceiling per address on top, whatever device token is claimed: a made-up token gets its
+  // own count above, so without this an attacker could dodge the limit by inventing tokens.
+  // Sized for a whole site behind one address (tills, kitchen screens and the print hub).
+  const perIp = new Map<string, number>();
+  const ipTimer = setInterval(() => perIp.clear(), 60_000);
+  ipTimer.unref();
+  app.addHook('onClose', async () => clearInterval(ipTimer));
+  const IP_MAX = 6000 * cfg.RATE_LIMIT_SCALE;
+  app.addHook('onRequest', async (req, reply) => {
+    if (req.url === '/health') return;
+    if (perIp.size > 50_000) perIp.clear();
+    const n = (perIp.get(req.ip) ?? 0) + 1;
+    perIp.set(req.ip, n);
+    if (n > IP_MAX) return reply.status(429).send({ error: 'rate_limited', message: 'Too many requests, slow down' });
   });
 
   app.setErrorHandler((err, req, reply) => {
@@ -117,48 +137,29 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo |
   const workforce = deps.workforce !== undefined ? deps.workforce
     : cfg.WORKFORCE_TOKEN ? makeWorkforce({ baseUrl: cfg.WORKFORCE_URL, token: cfg.WORKFORCE_TOKEN }) : null;
   await app.register(adminRoutes, { cfg, pool, dojo, indicater, workforce, leat });
-  // Points, voucher redemptions and reversals go to Leat every 30 seconds. One run at a time.
+  // Background jobs. Each runs one at a time, across every copy of the server (see everyLocked).
+  const warn = (o: object, msg: string) => app.log.warn(o, msg);
+  const jobs: { stop: () => void }[] = [];
   if (leat && cfg.INDICATER_SYNC_SECONDS > 0) {
-    let busy = false;
-    const timer = setInterval(() => {
-      if (busy) return;
-      busy = true;
-      sendLeatJobs(pool, leat, app.log).catch((e) => app.log.warn({ err: e instanceof Error ? e.message : String(e) }, 'Leat sync')).finally(() => { busy = false; });
-    }, 30_000);
-    timer.unref();
-    app.addHook('onClose', async () => clearInterval(timer));
+    // Points, voucher redemptions and reversals go to Leat every 30 seconds.
+    jobs.push(everyLocked(pool, 'Leat sync', 30_000, () => sendLeatJobs(pool, leat, app.log), warn));
   }
   if (workforce && cfg.INDICATER_SYNC_SECONDS > 0) {
-    let busy = false;
     let lastDemand = 0; // 15-minute demand figures go every 5 minutes
-    const timer = setInterval(() => {
-      if (busy) return;
-      busy = true;
+    jobs.push(everyLocked(pool, 'Workforce sync', 30_000, async () => {
       const demandDue = Date.now() - lastDemand > 300_000;
-      sendClockEvents(pool, workforce, app.log)
-        .then(async () => { if (demandDue) { lastDemand = Date.now(); await sendDemand(pool, workforce, app.log); } })
-        .catch((e) => app.log.warn({ err: e instanceof Error ? e.message : String(e) }, 'Workforce sync')).finally(() => { busy = false; });
-    }, 30_000);
-    timer.unref();
-    app.addHook('onClose', async () => clearInterval(timer));
+      await sendClockEvents(pool, workforce, app.log);
+      if (demandDue) { lastDemand = Date.now(); await sendDemand(pool, workforce, app.log); }
+    }, warn));
   }
-
-  // Sales go to IndiCater every minute; allergens are refreshed every hour. One run at a time.
   if (indicater && cfg.INDICATER_SYNC_SECONDS > 0) {
-    let busy = false;
+    // Sales go to IndiCater every minute; allergens are refreshed every hour.
     let lastAllergens = 0;
-    const tick = async () => {
-      if (busy) return;
-      busy = true;
-      try {
-        await sendQueuedSales(pool, indicater, app.log);
-        if (Date.now() - lastAllergens > 3_600_000) { lastAllergens = Date.now(); await syncAllergens(pool, indicater); }
-      } catch (err) { app.log.warn({ err: err instanceof Error ? err.message : String(err) }, 'IndiCater sync'); }
-      finally { busy = false; }
-    };
-    const timer = setInterval(() => { void tick(); }, cfg.INDICATER_SYNC_SECONDS * 1000);
-    timer.unref();
-    app.addHook('onClose', async () => clearInterval(timer));
+    jobs.push(everyLocked(pool, 'IndiCater sync', cfg.INDICATER_SYNC_SECONDS * 1000, async () => {
+      await sendQueuedSales(pool, indicater, app.log);
+      if (Date.now() - lastAllergens > 3_600_000) { lastAllergens = Date.now(); await syncAllergens(pool, indicater); }
+    }, warn));
   }
+  app.addHook('onClose', async () => { for (const j of jobs) j.stop(); });
   return app;
 }

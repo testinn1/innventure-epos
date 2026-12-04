@@ -50,12 +50,17 @@ export function leatRoutes(app: FastifyInstance, opts: {
     return o;
   }
 
-  /** The customer, their points and prepaid balance, and the rewards they can have now. */
-  async function describe(c: pg.PoolClient, contact: LeatContact) {
-    const shop = (await c.query<{ s: string | null }>(`select leat_shop_uuid as s from site where id = app_site()`)).rows[0]?.s ?? undefined;
-    const links = (await c.query<{ leat_uuid: string; rule_id: number; scope: string }>(
-      `select l.leat_uuid, l.rule_id, r.scope from leat_link l join discount_rule r on r.id = l.rule_id
-        where l.kind = 'reward' and r.active and r.leat_only`)).rows;
+  /**
+   * The customer, their points and prepaid balance, and the rewards they can have now.
+   * Leat is asked outside any database transaction, so a slow Leat never ties up the database.
+   */
+  async function describe(req: FastifyRequest, contact: LeatContact) {
+    const { shop, links } = await withTx(pool, ctxOf(req), async (c) => ({
+      shop: (await c.query<{ s: string | null }>(`select leat_shop_uuid as s from site where id = app_site()`)).rows[0]?.s ?? undefined,
+      links: (await c.query<{ leat_uuid: string; rule_id: number; scope: string }>(
+        `select l.leat_uuid, l.rule_id, r.scope from leat_link l join discount_rule r on r.id = l.rule_id
+          where l.kind = 'reward' and r.active and r.leat_only`)).rows,
+    }));
     const rewards = (await need().rewards(contact.uuid, shop).catch(fail))
       .filter((r) => r.active && links.some((l) => l.leat_uuid === r.uuid))
       .map((r) => ({ ...r, scope: links.find((l) => l.leat_uuid === r.uuid)!.scope, affordable: r.requiredCredits <= contact.credits }));
@@ -71,7 +76,7 @@ export function leatRoutes(app: FastifyInstance, opts: {
     const l = need();
     const contact = await ('code' in b ? l.findContactByIdentifier(b.code) : l.findContactByEmail(b.email)).catch(fail);
     if (!contact) throw new HttpError(404, 'not_found', 'Leat does not know that card or email');
-    return withTx(pool, ctxOf(req), (c) => describe(c, contact));
+    return describe(req, contact);
   });
 
   // Attach the guest to the bill. The server looks them up again rather than trusting the till.
@@ -79,12 +84,13 @@ export function leatRoutes(app: FastifyInstance, opts: {
     const id = idOf(req);
     const b = z.object({ contactUuid: Uuid.nullable() }).strict().parse(req.body);
     const contact = b.contactUuid ? await need().contact(b.contactUuid).catch(fail) : null;
-    return withTx(pool, ctxOf(req), async (c) => {
+    const order = await withTx(pool, ctxOf(req), async (c) => {
       await orderInfo(c, id);
       await c.query(`update guest_order set leat_contact_uuid = $2, leat_contact_label = $3 where id = $1`,
         [id, contact?.uuid ?? null, contact ? labelOf(contact) : null]);
-      return { order: await loadOrder(c, id), customer: contact ? await describe(c, contact) : null };
+      return loadOrder(c, id);
     });
+    return { order, customer: contact ? await describe(req, contact) : null };
   });
 
   app.get('/v1/orders/:id/leat/customer', async (req) => {
@@ -92,7 +98,7 @@ export function leatRoutes(app: FastifyInstance, opts: {
     const uuid = (await withTx(pool, ctxOf(req), (c) => c.query<{ u: string | null }>(`select leat_contact_uuid as u from guest_order where id = $1`, [id]))).rows[0]?.u;
     if (!uuid) return { customer: null };
     const contact = await need().contact(uuid).catch(fail);
-    return withTx(pool, ctxOf(req), async (c) => ({ customer: await describe(c, contact) }));
+    return { customer: await describe(req, contact) };
   });
 
   /** Adds the claim's discount, or undoes the claim in Leat if the discount cannot go on. */
@@ -272,11 +278,12 @@ export function leatRoutes(app: FastifyInstance, opts: {
 }
 
 /** Refunding a gift card or prepaid payment puts the money back on the card or balance. */
-export async function leatRefund(c: pg.PoolClient, leat: Leat, paymentId: string, amountPence: number) {
-  const p = (await c.query<{ tender: string; giftcard_uuid: string | null; contact_uuid: string | null; shop: string | null }>(
+/** Gives money back onto the gift card or prepaid balance a payment came from. Leat is asked outside the database transaction. */
+export async function leatRefund(pool: pg.Pool, ctx: ActorContext, leat: Leat, paymentId: string, amountPence: number) {
+  const p = await withTx(pool, ctx, async (c) => (await c.query<{ tender: string; giftcard_uuid: string | null; contact_uuid: string | null; shop: string | null }>(
     `select p.tender, lp.giftcard_uuid, lp.contact_uuid, s.leat_shop_uuid as shop
        from payment p join leat_payment lp on lp.transaction_uuid::text = p.provider_ref and lp.order_id = p.order_id
-       join site s on s.id = p.site_id where p.id = $1`, [paymentId])).rows[0];
+       join site s on s.id = p.site_id where p.id = $1`, [paymentId])).rows[0]);
   if (!p || !p.shop) throw new LeatError('The Leat payment or shop could not be found');
   return p.tender === 'giftcard'
     ? leat.giftcardTransaction(p.shop, p.giftcard_uuid!, amountPence)

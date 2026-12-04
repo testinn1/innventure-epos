@@ -229,7 +229,16 @@ export function cardEngine(pool: pg.Pool, dojo: Dojo | null, loadOrder: (c: pg.P
         }
         return view(c, await getAttempt(c, a.id));
       });
-    } catch {
+    } catch (err) {
+      // Did it go through after all (the answer was lost on the way back)? Then it is recorded: no refund.
+      const now = await withTx(pool, ctx, (c) => getAttempt(c, a.id));
+      if (now.status === 'approved') return withTx(pool, ctx, (c) => view(c, now));
+      // A database hiccup is not a reason to refund a guest: leave the payment waiting, and the
+      // till (or the background check) records it on the next look. Only the bill's own rules
+      // refusing the payment (it changed meanwhile) mean the money must go back.
+      const code = (err as { code?: string })?.code ?? '';
+      const refused = /^(23|P0)/.test(code) || code === '42501';
+      if (!refused) throw err;
       // The card was charged but the bill would not take the payment (it changed meanwhile).
       // Refund straight away so the guest is never charged for something not on a bill.
       await d.refund(a.payment_intent_id, a.amount_pence + tip, a.id, 'Bill changed during payment').catch(() => {});

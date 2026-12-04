@@ -146,3 +146,16 @@ an append-only journal.
 6. Session revocation list (to end a session before it expires, e.g. on clock-out).
 7. Independent penetration test before the Rusty Gun pilot.
 8. Backups with point-in-time recovery on Railway, tested by restoring.
+
+## Staying up (review of 4 Dec 2026)
+
+| What could go wrong | What stops it | Where |
+|---|---|---|
+| A dropped database connection stops the whole server | The pool handles the error and replaces the connection; unhandled errors are logged; an unrecoverable one restarts the server cleanly, and Railway always restarts it | `createPool`, `src/server.ts`, `railway.json` |
+| The database is slow or away and every till hangs | Requests give up waiting for a database connection after 8 seconds, queries after 5; the till gives up on any request after 40 seconds and says it cannot reach the server | `createPool`, `till/src/api.ts` |
+| A slow outside system (Leat, mail) ties up the database | Leat is never called inside a database transaction; mail has 10–20 second timeouts; Dojo, IndiCater, Workforce and Leat calls all time out | `src/routes/leat.ts`, `src/lib/mailer.ts` |
+| Two copies of the server (during a deploy) send the same sale or check the same card payment twice | Every background job takes a database lock first; only one copy runs it | `everyLocked` |
+| A database hiccup while recording a card payment refunds the guest | Only the bill's own rules refusing the payment cause a refund; otherwise the payment waits and is recorded on the next look | `record` in `src/routes/cards.ts` |
+| Dodging rate limits by inventing device tokens | Enrolling and back-office sign-in count per address; a ceiling per address applies whatever token is sent | `ipOnly`, `src/app.ts` |
+| Someone not signed in makes the back office parse a big upload or call another system | The back office checks the manager's session before the request body is read | `adminRoutes` onRequest |
+

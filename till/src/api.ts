@@ -124,7 +124,8 @@ async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Pr
   if (session) headers.authorization = `Bearer ${session}`;
   let res: Response;
   try {
-    res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'omit', cache: 'no-store' });
+    // Never wait for ever: a request that gets no answer in 40 seconds counts as "cannot reach the server".
+    res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(40_000) });
   } catch {
     throw new ApiError(0, 'offline', 'Cannot reach the server. Check the connection and try again.');
   }

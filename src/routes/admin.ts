@@ -13,6 +13,7 @@ import type { Config } from '../config.js';
 import { applyPlan, buildPlan } from '../import/tevalis.js';
 import { HttpError } from '../lib/errors.js';
 import { testTicket } from '../print/tickets.js';
+import { ipOnly } from './auth.js';
 import { type Candidate, MAX_MENU_CHARS, matchMenu, parseMenu } from '../menus/menu-import.js';
 
 const COOKIE = 'epos_admin';
@@ -42,8 +43,12 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
     reply.header('set-cookie', `${COOKIE}=${token}; Path=/v1/admin; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`);
 
   // Cross-site requests cannot set this header, and the cookie is SameSite=Strict as well.
-  app.addHook('preHandler', async (req) => {
+  // Then, before the request body is even read: everything except signing in needs a signed-in
+  // manager. Nobody outside can make the server parse a large upload or call another system.
+  const OPEN = new Set(['/v1/admin/state', '/v1/admin/setup', '/v1/admin/login', '/v1/admin/logout']);
+  app.addHook('onRequest', async (req) => {
     if (req.method !== 'GET' && req.headers['x-epos-admin'] !== '1') throw new HttpError(403, 'forbidden', 'Not allowed');
+    if (!OPEN.has(req.routeOptions.url ?? '')) await asAdmin(req, async () => null);
   });
 
   /** Runs fn as the signed-in manager. The database decides whether the session is valid. */
@@ -80,7 +85,7 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
     return { setupNeeded, setupEnabled: setupNeeded && !!cfg.ADMIN_SETUP_CODE, me };
   });
 
-  app.post('/v1/admin/setup', { config: { rateLimit: { max: 5 * cfg.RATE_LIMIT_SCALE, timeWindow: '1 minute' } } }, async (req) => {
+  app.post('/v1/admin/setup', { config: { rateLimit: { max: 5 * cfg.RATE_LIMIT_SCALE, timeWindow: '1 minute', keyGenerator: ipOnly } } }, async (req) => {
     const b = z.object({ code: z.string().max(200), email: Email, name: Name, password: Password }).strict().parse(req.body);
     const expected = Buffer.from(cfg.ADMIN_SETUP_CODE ?? '');
     const given = Buffer.from(b.code);
@@ -91,7 +96,7 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
     return { ok: true };
   });
 
-  app.post('/v1/admin/login', { config: { rateLimit: { max: 10 * cfg.RATE_LIMIT_SCALE, timeWindow: '1 minute' } } }, async (req, reply) => {
+  app.post('/v1/admin/login', { config: { rateLimit: { max: 10 * cfg.RATE_LIMIT_SCALE, timeWindow: '1 minute', keyGenerator: ipOnly } } }, async (req, reply) => {
     const b = z.object({ email: Email, password: z.string().max(200), code: z.string().max(10).optional() }).strict().parse(req.body);
     const { rows } = await pool.query<{ r: { status: string; token?: string; secret?: string; otpauth?: string; must_change_password?: boolean } }>(
       'select admin_login($1, $2, $3, $4, $5) as r', [b.email, b.password, b.code ?? null, req.ip, req.headers['user-agent'] ?? '']);

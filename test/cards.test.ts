@@ -271,3 +271,29 @@ describe('back office card machines', () => {
     expect(terminals[0]).toMatchObject({ tid: '12345678', name: 'Bar 1', status: 'Available' });
   });
 });
+
+describe('a database hiccup while recording a card payment', () => {
+  it('does not refund the guest: the payment is recorded on the next look', async () => {
+    const t = await till('RUSTY');
+    const o = (await t.call('POST', '/v1/orders', { orderType: 'bar' })).json();
+    const due = (await t.call('POST', `/v1/orders/${o.id}/lines`, { idempotencyKey: key(), plu: COKE, qty: 1 })).json().due_pence;
+    await linkCardMachine(t.dev.id, 'tm_rusty_bar_1');
+    fakeDojo.next = 'Captured';
+    const before = fakeDojo.refunds.length;
+    // Hold the bill's row so recording the payment times out, as a busy or restarting database would.
+    const blocker = await owner.connect();
+    await blocker.query('begin');
+    await blocker.query(`select 1 from guest_order where id = $1 for no key update`, [o.id]);
+    let start, look;
+    try {
+      start = await t.call('POST', `/v1/orders/${o.id}/card`, { amountPence: due });
+      look = await t.call('GET', `/v1/card/${start.json().attempt.id}`);
+    } finally { await blocker.query('rollback'); blocker.release(); }
+    expect(look.statusCode).toBeGreaterThanOrEqual(500);
+    expect(fakeDojo.refunds.length).toBe(before);
+    const again = (await t.call('GET', `/v1/card/${start.json().attempt.id}`)).json();
+    expect(again.attempt.status).toBe('approved');
+    expect(again.order.paid_pence).toBe(due);
+    expect(fakeDojo.refunds.length).toBe(before);
+  }, 30_000);
+});
