@@ -14,10 +14,11 @@ const schema = z.object({
   SITE_CODE: z.string().regex(/^[A-Z0-9]{2,12}$/).optional(),
   CLOUD_URL: z.url().optional(),
   CLOUD_DEVICE_TOKEN: z.string().min(40).max(100).optional(),
-  DATABASE_OWNER_URL: z.string().min(1).optional(),
+  DATABASE_OWNER_URL: z.string().min(1).regex(/^[^\0]*$/, 'must not contain a NUL character').optional(),
   MASTER_SYNC_SECONDS: z.coerce.number().int().min(0).max(3600).default(30),
   PORT: z.coerce.number().int().min(1).max(65535).default(8080),
-  DATABASE_URL: z.string().min(1),
+  // No NUL characters: they could slip extra settings into the database connection (pg-protocol CVE-2026-142201).
+  DATABASE_URL: z.string().min(1).regex(/^[^\0]*$/, 'must not contain a NUL character'),
   // A site server gets these from its own database (see src/sync/site.ts), so they are optional there.
   SESSION_SIGNING_KEY: secret.optional(),
   PIN_PEPPER: secret.optional(),
