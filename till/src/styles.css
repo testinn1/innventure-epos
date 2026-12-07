@@ -15,7 +15,7 @@ input { font: inherit; }
 
 .screen { height: 100%; }
 .centre { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px; }
-.brand { font-size: 14px; letter-spacing: 0.2em; text-transform: uppercase; color: var(--muted); }
+.brand { font-size: 18px; font-weight: 700; letter-spacing: 0.04em; color: var(--muted); }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 28px; width: 420px; display: flex; flex-direction: column; gap: 14px; }
 
 .btn { height: 52px; padding: 0 16px; border-radius: 10px; border: 1px solid #3A3F4B; background: var(--raised); font-weight: 600; font-size: 15px; }

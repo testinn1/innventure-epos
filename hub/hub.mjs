@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Innventure EPOS site hub. Runs on one till PC at each site. It collects this site's
+// EposInn site hub. Runs on one till PC at each site. It collects this site's
 // print jobs from the EPOS server and sends them to the printers on the pub's network.
 // No dependencies beyond Node itself, so there is nothing extra to install or keep patched.
 //

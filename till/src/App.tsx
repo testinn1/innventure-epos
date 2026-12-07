@@ -55,7 +55,7 @@ export function App() {
   if (!me) {
     return (
       <div className="screen centre">
-        <div className="brand">Innventure</div>
+        <div className="brand">EposInn</div>
         <PinPad title="Enter your PIN" hint={savedDevice()?.name} error={error} busy={busy} onSubmit={signIn} />
         <button className="btn ghost clock-btn" onClick={() => setClocking(true)}>Clock in / out</button>
         {clocking && <Clock onClose={() => setClocking(false)} />}
@@ -83,7 +83,7 @@ function Enrol({ onDone }: { onDone: () => void }) {
   };
   return (
     <div className="screen centre">
-      <div className="brand">Innventure</div>
+      <div className="brand">EposInn</div>
       <div className="panel enrol">
         <div className="pin-title">Set up this till</div>
         <div className="pin-hint">Enter the 8-character code from Home Office. It works once and expires after 15 minutes.</div>

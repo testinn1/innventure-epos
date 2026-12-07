@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Innventure EPOS site hub: command line.
+// EposInn site hub: command line.
 //   node cli.mjs enrol <CODE> [--dir <folder>]
 //   node cli.mjs [--dir <folder>] [--log]
 import { configure, enrol, run } from './hub.mjs';

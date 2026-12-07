@@ -66,7 +66,7 @@ export function Admin() {
   return (
     <div className="bo bo-shell">
       <aside className="bo-nav">
-        <div className="bo-brand">Innventure<span>Home Office</span></div>
+        <div className="bo-brand">EposInn<span>Home Office</span></div>
         {PAGES.filter((p) => !p.adminOnly || me.role === 'admin').map((p) => (
           <button key={p.id} className={page === p.id ? 'on' : ''} onClick={() => go(p.id)}>{p.label}</button>
         ))}
@@ -170,7 +170,7 @@ function SignIn({ onDone }: { onDone: () => void }) {
   return (
     <div className="bo bo-centre">
       <form className="bo-card bo-narrow" onSubmit={(e) => { e.preventDefault(); submit(); }}>
-        <h1>Innventure Home Office</h1>
+        <h1>EposInn Home Office</h1>
         {step === 'password' && (<>
           <label>Email<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required autoFocus /></label>
           <label>Password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required /></label>

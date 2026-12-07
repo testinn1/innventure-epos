@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Installs the Innventure EPOS site hub on this till PC.
+  Installs the EposInn site hub on this till PC.
 
 .DESCRIPTION
   Copies the hub to Program Files, enrols it with the one-time code from Home Office, and
@@ -85,7 +85,7 @@ $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGo
                -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) `
                -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
-  -Description 'Sends Innventure EPOS kitchen and bar tickets to the printers on this network.' | Out-Null
+  -Description 'Sends EposInn kitchen and bar tickets to the printers on this network.' | Out-Null
 Start-ScheduledTask -TaskName $TaskName
 
 Start-Sleep -Seconds 5

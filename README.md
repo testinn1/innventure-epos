@@ -1,7 +1,9 @@
-# Innventure EPOS
+# EposInn
 
 Web EPOS for Innventure's nine venues, replacing Tevalis. This repository is the core server:
 products and site prices, tills, orders, voids, payments and the audit journal.
+
+EposInn is the working name for the system (till, Home Office and site hub).
 
 Spec: https://claude.ai/artifact/VJ2bL8BYAuud7axMqthRMg
 Mockups: https://claude.ai/artifact/XR9ckokWqkfYP8BZuoRgUb

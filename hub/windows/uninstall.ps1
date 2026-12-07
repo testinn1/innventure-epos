@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Removes the Innventure EPOS site hub from this PC.
+  Removes the EposInn site hub from this PC.
 .DESCRIPTION
   Stops it, removes the start-up task and program files, and deletes its device secret.
   Also revoke it at Home Office: npm run admin -- device:revoke <id>

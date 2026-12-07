@@ -160,7 +160,7 @@ export function Devices({ sites, onSignedOut }: PageProps) {
         <ShowOnce label="Set-up code" value={code.code}
           note={code.kind === 'hub'
             ? 'On the hub PC, run install.ps1 and enter this code when asked. It works once, within 15 minutes.'
-            : 'On the till or screen, open the EPOS address and type this code. It works once, within 15 minutes.'} />
+            : 'On the till or screen, open the EposInn address and type this code. It works once, within 15 minutes.'} />
       </Modal>}
     </section>
   );
