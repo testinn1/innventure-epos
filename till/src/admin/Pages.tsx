@@ -333,7 +333,7 @@ export function Activity({ onSignedOut }: PageProps) {
         <select value={event} onChange={(e) => setEvent(e.target.value)}>
           <option value="">Everything</option>
           <option value="line.void">Voids</option><option value="order.service_removed">Service charge removed</option>
-          <option value="drawer.no_sale">No sales</option><option value="site_product">Site prices</option>
+          <option value="drawer.no_sale">No sales</option><option value="payment.card_manual">Cards taken offline</option><option value="refund">Refunds</option><option value="site_product">Site prices</option>
           <option value="product">Products</option><option value="staff">Staff</option><option value="device">Tills &amp; screens</option>
           <option value="admin">Manager sign-ins</option><option value="auth">Till sign-ins</option>
         </select>

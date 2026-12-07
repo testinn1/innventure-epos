@@ -18,6 +18,8 @@ import type { Mailer } from '../lib/mailer.js';
 import { readBarcode } from '../lib/barcode.js';
 import { queueTickets } from '../print/queue.js';
 import { readTicket, receiptTicket, type ReceiptData } from '../print/tickets.js';
+import { emailReceipt } from '../print/email.js';
+import type { ReceiptMessage } from './proxy.js';
 
 const Uuid = z.uuid();
 const Reason = z.string().trim().min(3).max(140);
@@ -78,7 +80,7 @@ function ctxOf(req: FastifyRequest): ActorContext {
   return { siteId: req.device!.siteId, deviceId: req.device!.id, staffId: req.staff!.id };
 }
 
-export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; auth: Auth; dojo: Dojo | null; mailer?: Mailer | null; leat?: Leat | null; cardTestMode: boolean; cardCheckSeconds: number; hooks?: { cardSweep?: (idle?: number) => Promise<number> } }) {
+export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; auth: Auth; dojo: Dojo | null; mailer?: Mailer | null; leat?: Leat | null; cardTestMode: boolean; cardCheckSeconds: number; hooks?: { cardSweep?: (idle?: number) => Promise<number>; receiptMessage?: ReceiptMessage } }) {
   const { pool, auth, dojo } = opts;
   app.addHook('preHandler', auth.staffHook);
 
@@ -133,7 +135,7 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
          from order_discount d where d.order_id = $1 and d.removed_at is null order by d.added_at`, [id]);
     const payments = await c.query(
       `select id, tender, amount_pence, tendered_pence, tendered_pence - amount_pence as change_pence,
-              provider_ref, gratuity_pence, taken_by, taken_at, paid_via,
+              provider_ref, gratuity_pence, taken_by, taken_at, paid_via, card_last4, card_ref,
               (select coalesce(sum(amount_pence), 0) from refund r where r.payment_id = payment.id and r.status <> 'failed')::int as refunded_pence
          from payment where order_id = $1 order by taken_at, id`, [id]);
     const refunds = await c.query(
@@ -203,7 +205,18 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
     const job = everyLocked(pool, 'Card check', opts.cardCheckSeconds * 1000, () => cards.sweep(app.log), (o, msg) => app.log.warn(o, msg));
     app.addHook('onClose', async () => job.stop());
   }
-  if (opts.hooks) opts.hooks.cardSweep = (idle) => cards.sweep(app.log, idle);
+  if (opts.hooks) {
+    opts.hooks.cardSweep = (idle) => cards.sweep(app.log, idle);
+    // For a site server's email receipts: built here from the cloud's own copy of the bill.
+    opts.hooks.receiptMessage = (ctx, orderId) => withTx(pool, ctx, async (c) => {
+      const found = await c.query(`select 1 from guest_order where id = $1`, [orderId]);
+      if (!found.rowCount) throw new HttpError(404, 'not_found', 'That bill has not reached the cloud yet. Try again in a moment');
+      const data = await receiptData(c, orderId);
+      if (data.training) throw new HttpError(409, 'training', 'Training bills cannot be emailed');
+      if (!data.final) throw new HttpError(409, 'not_closed', 'Email the receipt once the bill is paid');
+      return emailReceipt(data);
+    });
+  }
 
   app.get('/v1/menu', async (req) => {
     const { rows } = await pool.query(
@@ -454,6 +467,38 @@ export async function orderRoutes(app: FastifyInstance, opts: { pool: pg.Pool; a
       if (!ins.rows[0]) {
         const prior = (await c.query(`select tender, amount_pence from payment where order_id = $1 and idempotency_key = $2`, [id, body.idempotencyKey])).rows[0];
         if (prior?.tender !== 'elsewhere' || prior?.amount_pence !== body.amountPence) throw new HttpError(409, 'key_reused', 'That request key was already used for a different payment');
+      }
+      return loadOrder(c, id);
+    });
+  });
+
+  // A card taken on the card machine by itself (Dojo standalone mode), because the till could
+  // not reach Dojo. A manager records it with the machine's receipt reference and the card's
+  // last 4 digits; Home Office matches it against Dojo's own list later (031_manual_card.sql).
+  app.post('/v1/orders/:id/payments/manual-card', async (req) => {
+    const id = Uuid.parse((req.params as { id: string }).id);
+    const body = z.object({
+      idempotencyKey: Uuid,
+      amountPence: z.number().int().min(1).max(10_000_000),
+      reference: z.string().trim().toUpperCase().regex(/^[A-Z0-9/-]{4,30}$/, 'Type the reference from the card machine receipt'),
+      last4: z.string().regex(/^\d{4}$/, 'Type the last 4 digits of the card'),
+      managerPin: Pin.optional(),
+    }).strict().parse(req.body);
+    return withTx(pool, ctxOf(req), async (c) => {
+      const manager = await managerFor(c, req, body.managerPin);
+      const ins = await c.query(
+        `insert into payment (order_id, site_id, idempotency_key, tender, amount_pence, tendered_pence, card_ref, card_last4, approved_by, taken_by, taken_device)
+         values ($1, app_site(), $2, 'card_manual', $3, $3, $4, $5, $6, app_staff(), app_device())
+         on conflict (order_id, idempotency_key) do nothing returning id`,
+        [id, body.idempotencyKey, body.amountPence, body.reference, body.last4, manager]).catch((e: { code?: string; constraint?: string }) => {
+          if (e.code === '23505' && e.constraint === 'payment_manual_card_once') {
+            throw new HttpError(409, 'already_recorded', 'That card machine receipt is already recorded on a bill');
+          }
+          throw e;
+        });
+      if (!ins.rows[0]) {
+        const prior = (await c.query(`select tender, amount_pence from payment where order_id = $1 and idempotency_key = $2`, [id, body.idempotencyKey])).rows[0];
+        if (prior?.tender !== 'card_manual' || prior?.amount_pence !== body.amountPence) throw new HttpError(409, 'key_reused', 'That request key was already used for a different payment');
       }
       return loadOrder(c, id);
     });

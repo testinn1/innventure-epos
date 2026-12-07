@@ -1,3 +1,4 @@
+import { ManualCardsPage } from './ManualCards';
 import { useCallback, useEffect, useState } from 'react';
 import { adminCall, AdminError, type Me, type Site } from './api';
 import { Activity, Devices, Managers, Printers, Staff } from './Pages';
@@ -12,7 +13,7 @@ import { ImportPage, Products } from './Products';
 import { AccommodationPage, OptionsPage, RefusalsPage } from './Options';
 import './admin.css';
 
-type Page = 'accommodation' | 'leat' | 'options' | 'refusals' | 'products' | 'indicater' | 'workforce' | 'layouts' | 'tables' | 'discounts' | 'import' | 'staff' | 'devices' | 'printers' | 'sites' | 'reports' | 'managers' | 'activity';
+type Page = 'accommodation' | 'manualcards' | 'leat' | 'options' | 'refusals' | 'products' | 'indicater' | 'workforce' | 'layouts' | 'tables' | 'discounts' | 'import' | 'staff' | 'devices' | 'printers' | 'sites' | 'reports' | 'managers' | 'activity';
 const PAGES: { id: Page; label: string; adminOnly?: boolean }[] = [
   { id: 'products', label: 'Products & prices' },
   { id: 'options', label: 'Options & notes' },
@@ -29,6 +30,7 @@ const PAGES: { id: Page; label: string; adminOnly?: boolean }[] = [
   { id: 'reports', label: 'Z reads' },
   { id: 'refusals', label: 'Refusals register' },
   { id: 'accommodation', label: 'Accommodation' },
+  { id: 'manualcards', label: 'Cards taken offline' },
   { id: 'sites', label: 'Sites & receipts' },
   { id: 'managers', label: 'Managers', adminOnly: true },
   { id: 'activity', label: 'Activity' },
@@ -91,6 +93,7 @@ export function Admin() {
           {page === 'workforce' && <WorkforcePage {...props} />}
           {page === 'leat' && <LeatPage {...props} />}
           {page === 'accommodation' && <AccommodationPage {...props} />}
+          {page === 'manualcards' && <ManualCardsPage {...props} />}
           {page === 'tables' && <FloorPlan {...props} />}
           {page === 'reports' && <Reports {...props} />}
           {page === 'sites' && <Sites {...props} onSaved={refresh} />}

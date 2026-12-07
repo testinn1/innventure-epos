@@ -11,6 +11,7 @@ import { z } from 'zod';
 import { createDevice, createStaff } from '../admin.js';
 import type { Config } from '../config.js';
 import { applyPlan, buildPlan } from '../import/tevalis.js';
+import { parseDojoCsv } from '../import/dojo-csv.js';
 import { HttpError } from '../lib/errors.js';
 import { testTicket } from '../print/tickets.js';
 import { ipOnly } from './auth.js';
@@ -1150,16 +1151,59 @@ export async function adminRoutes(app: FastifyInstance, opts: { cfg: Config; poo
     }));
   });
 
+  // ------------------------------------------------------------ cards taken on the machine by itself
+
+  // Manual card payments in a period, how each matched against Dojo, and Dojo sales on no bill.
+  app.get('/v1/admin/manual-cards', async (req) => {
+    const q = z.object({ site: SiteCode.optional(), from: z.iso.date(), to: z.iso.date() }).parse(req.query);
+    return asAdmin(req, async (c) => ({
+      payments: (await c.query(`select * from manual_card_report($1, $2::date, $3::date)`, [q.site ?? null, q.from, q.to])).rows,
+      unaccounted: (await c.query(`select * from dojo_unaccounted($1::date, $2::date)`, [q.from, q.to])).rows,
+      dojo: (await c.query(`select count(*)::int as rows, min(at) as first, max(at) as last, max(uploaded_at) as uploaded from dojo_txn`)).rows[0],
+    }));
+  });
+
+  // A transactions export from the Dojo portal: stored, then every waiting payment is matched.
+  app.post('/v1/admin/dojo/upload', { bodyLimit: 12 * 1024 * 1024 }, async (req) => {
+    const b = z.object({ csv: z.string().min(1).max(10 * 1024 * 1024) }).strict().parse(req.body);
+    const parsed = parseDojoCsv(b.csv);
+    if (!parsed.columns.date || !parsed.columns.amount) {
+      throw new HttpError(400, 'bad_file', 'That does not look like a Dojo transactions export: it needs a date and an amount column');
+    }
+    return asAdmin(req, async (c, me) => {
+      let added = 0;
+      for (const r of parsed.rows) {
+        const ins = await c.query(
+          `insert into dojo_txn (at, amount_pence, last4, reference, terminal, kind, uploaded_by)
+           values ($1, $2, $3, $4, $5, $6, $7) on conflict (at, amount_pence, last4, reference) do nothing`,
+          [r.at, r.amountPence, r.last4, r.reference, r.terminal, r.kind, me.id]);
+        added += ins.rowCount ?? 0;
+      }
+      const matched = (await c.query<{ n: number }>(`select dojo_match_auto() as n`)).rows[0]!.n;
+      return { read: parsed.rows.length, added, skipped: parsed.skipped, matched, columns: parsed.columns };
+    });
+  });
+
+  app.post('/v1/admin/manual-cards/:id/checked', async (req) => {
+    const id = z.uuid().parse((req.params as { id: string }).id);
+    const b = z.object({ note: z.string().trim().min(5).max(200) }).strict().parse(req.body);
+    return asAdmin(req, async (c) => { await c.query(`select dojo_mark_checked($1, $2)`, [id, b.note]); return { ok: true }; });
+  });
+
+  // The cloud's own journal and every site server's, newest first.
   app.get('/v1/admin/journal', async (req) => {
-    const q = z.object({ before: z.coerce.number().int().positive().optional(), event: z.string().max(40).optional() }).parse(req.query);
+    const q = z.object({ before: z.iso.datetime().optional(), event: z.string().max(40).optional() }).parse(req.query);
     return asAdmin(req, async (c) => ({
       entries: (await c.query(
         `select j.seq, j.at, s.code as site, j.event, j.data, st.display_name as staff, ap.display_name as approver,
-                a.display_name as manager
-           from journal j left join site s on s.id = j.site_id left join staff st on st.id = j.actor_staff_id
+                a.display_name as manager, j.source
+           from (select seq, at, site_id, event, data, actor_staff_id, approver_staff_id, 'cloud' as source from journal
+                 union all
+                 select seq, at, site_id, event, data, actor_staff_id, approver_staff_id, 'site server' from site_journal) j
+           left join site s on s.id = j.site_id left join staff st on st.id = j.actor_staff_id
            left join staff ap on ap.id = j.approver_staff_id left join admin_user a on a.id = (j.data->>'admin')::bigint
-          where ($1::bigint is null or j.seq < $1) and ($2::text is null or j.event like $2 || '%')
-          order by j.seq desc limit 100`, [q.before ?? null, q.event ?? null])).rows,
+          where ($1::timestamptz is null or j.at < $1) and ($2::text is null or j.event like $2 || '%')
+          order by j.at desc, j.seq desc limit 100`, [q.before ?? null, q.event ?? null])).rows,
     }));
   });
 }

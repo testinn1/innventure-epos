@@ -12,7 +12,7 @@ import { Cash } from './Cash';
 import { Clock } from './Clock';
 import { TablePlan } from './TablePlan';
 import { AllergenInfo, AllergenFinder } from './Allergens';
-import type { MenuLayout } from './api';
+import type { LinkStatus, MenuLayout } from './api';
 import { Discount, RemoveDiscount } from './Discount';
 import {
   AllergyTags, Challenge25, containsAny, EmailReceipt, FunctionsMenu, HandOver, JoinTables, LicenceBlock, MoveItems,
@@ -63,6 +63,7 @@ type Modal =
   | { kind: 'holdwait'; hold: import('./api').CardHold }
   | { kind: 'addhold' }
   | { kind: 'releasehold' }
+  | { kind: 'manualcard'; amount: number }
   | { kind: 'chargeroom' }
   | { kind: 'elsewhere' }
   | { kind: 'leatpay' }
@@ -90,7 +91,19 @@ function tiles(items: MenuItem[]): Tile[] {
 const SERVICE_REASONS = ['Guest asked to remove it', 'Slow service', 'Complaint', 'Staff or family'];
 const VOID_REASONS = ['Rung in twice', 'Customer changed mind', 'Wrong item', 'Item not available', 'Complaint'];
 
-export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
+export function Till({ me: signedIn, onSignOut }: { me: Me; onSignOut: () => void }) {
+  // Whether this till's server can reach the internet. When it cannot (a site server with the
+  // line down), what needs the internet is hidden and card payments are taken on the card
+  // machine by itself, then recorded by a manager.
+  const [link, setLink] = useState<LinkStatus | null>(null);
+  useEffect(() => {
+    const check = () => api.status().then(setLink).catch(() => {});
+    check();
+    const t = window.setInterval(check, 5000);
+    return () => window.clearInterval(t);
+  }, []);
+  const offline = link?.online === false;
+  const me: Me = offline ? { ...signedIn, leat: false, email: false, card: signedIn.card ? { ...signedIn.card, available: false } : undefined } : signedIn;
   const [menu, setMenu] = useState<MenuItem[]>([]);
   const [layout, setLayout] = useState<MenuLayout | null>(null);
   const [groups, setGroups] = useState<ModifierGroup[]>([]);
@@ -169,7 +182,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
     if (r.notice) { setToast(r.notice); return; }
     const cash = r.givenBack.filter((g) => g.tender === 'cash').reduce((a, g) => a + g.amountPence, 0);
     const other = r.givenBack.filter((g) => g.tender !== 'cash');
-    setToastOk([cash ? `Give the customer ${money(cash)} cash from the drawer` : '', ...other.map((g) => `${money(g.amountPence)} back to the ${tenderName(g.tender).toLowerCase()}`)].filter(Boolean).join('. '));
+    setToastOk([cash ? `Give the customer ${money(cash)} cash from the drawer` : '', ...other.map((g) => g.tender === 'card_manual' ? `Refund ${money(g.amountPence)} on the card machine by hand` : `${money(g.amountPence)} back to the ${tenderName(g.tender).toLowerCase()}`)].filter(Boolean).join('. '));
   };
 
   // After any payment: close the bill if it is fully paid, otherwise go back to it.
@@ -277,8 +290,14 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         <button className="btn ghost" onClick={onSignOut}>Sign out</button>
       </header>
 
-      {printProblem && <div className="print-warning" role="alert">{printProblem}</div>}
-      {me.training && <div className="training-banner">Training mode: nothing on this till is a real sale. Cash only, no card machine.</div>}
+      <div className="banners">
+        {offline && <div className="offline-banner" role="alert">
+          Internet down{link?.downSince ? ` since ${new Date(link.downSince).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` : ''}. Keep trading: bills, kitchen, printing and cash work as normal.
+          Cards: take them on the card machine by itself, then <b>Pay › Card taken on the machine</b> (manager). Loyalty, gift cards, card holds, charge to room and email receipts are off until it is back.
+        </div>}
+        {printProblem && <div className="print-warning" role="alert">{printProblem}</div>}
+        {me.training && <div className="training-banner">Training mode: nothing on this till is a real sale. Cash only, no card machine.</div>}
+      </div>
 
       <aside className="orders">
         <div className="side-head">Open bills</div>
@@ -455,8 +474,10 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         onCancel={() => { setSplit(null); setModal(null); }} onSplit={order.status === 'open' && remaining > 0 && !split ? () => setModal({ kind: 'split' }) : undefined}
         onLeat={me.leat && !order.training ? () => setModal({ kind: 'leatpay' }) : undefined}
         onElsewhere={!order.training && (order.elsewhere_left_pence ?? 0) > 0 ? () => setModal({ kind: 'elsewhere' }) : undefined}
-        hold={order.hold?.status === 'held' ? order.hold.held_pence : undefined}
-        onRoom={order.order_type !== 'room' && !order.training ? () => setModal({ kind: 'chargeroom' }) : undefined}
+        hold={order.hold?.status === 'held' && !offline ? order.hold.held_pence : undefined}
+        onRoom={order.order_type !== 'room' && !order.training && !offline ? () => setModal({ kind: 'chargeroom' }) : undefined}
+        offline={offline}
+        onManualCard={order.training ? undefined : () => setModal({ kind: 'manualcard', amount: split ? Math.min(split.amount, remaining) : remaining })}
         onHold={() => runInModal(async () => { const r = await api.holdTake(order.id); if (r.notice) setToast(r.notice); await afterPayment(r.order, 0); })}
         onCard={(amountPence) => runInModal(async () => {
           const r = await api.cardStart(order.id, amountPence);
@@ -466,6 +487,9 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
           const o = await api.pay(order.id, p);
           await afterPayment(o, (p.tenderedPence ?? p.amountPence) - p.amountPence);
         })} />}
+
+      {modal?.kind === 'manualcard' && order && <ManualCard me={me} amount={modal.amount} error={modalError} onCancel={() => setModal({ kind: 'pay' })}
+        onRecord={(p) => runInModal(async () => { const o = await api.payManualCard(order.id, p); await afterPayment(o, 0); })} />}
 
       {modal?.kind === 'discount' && order && <Discount me={me} order={order} onCancel={() => setModal(null)}
         onDone={(o) => { setOrder(o); setModal(null); refreshOrders(); setToastOk('Discount added. Recorded in the journal.'); }} />}
@@ -803,7 +827,7 @@ function VoidLine({ me, line, order, error, onVoid, onVoidAndGiveBack, onCancel 
   return <ReasonThenApproval me={me} error={error} title={`Void ${line.qty} × ${line.name}`} reasons={VOID_REASONS} onConfirm={onVoid} onCancel={onCancel} />;
 }
 
-const GIVE_TO: Record<string, string> = { cash: 'Cash from the drawer', card: 'Back to the card', giftcard: 'Back to the gift card', prepaid: 'Back to the prepaid balance' };
+const GIVE_TO: Record<string, string> = { cash: 'Cash from the drawer', card: 'Back to the card', card_manual: 'On the card machine by hand (card offline)', giftcard: 'Back to the gift card', prepaid: 'Back to the prepaid balance' };
 
 /** The bill is overpaid (a card give-back failed): give the rest back. */
 function GiveBackDialog({ me, order, error, onGive, onCancel }: { me: Me; order: Order; error: string | null; onGive: (p: { idempotencyKey: string; paymentId?: string; approverPin?: string }) => void; onCancel: () => void }) {
@@ -820,7 +844,7 @@ function GiveBackFlow({ me, order, over, title, reasons, intro, error, onGive, o
   const [key] = useState(() => crypto.randomUUID());
   const [reason, setReason] = useState<string | null>(reasons ? null : 'Overpaid');
   const [to, setTo] = useState<string | null | undefined>(undefined);   // undefined: not chosen yet; null: cash first, then cards
-  const ways = order.payments.filter((p) => ['cash', 'card', 'giftcard', 'prepaid'].includes(p.tender) && p.amount_pence - (p.refunded_pence ?? 0) >= over);
+  const ways = order.payments.filter((p) => ['cash', 'card', 'card_manual', 'giftcard', 'prepaid'].includes(p.tender) && p.amount_pence - (p.refunded_pence ?? 0) >= over);
   const send = (pin?: string) => onGive({ idempotencyKey: key, ...(reasons ? { reason: reason! } : {}), ...(to ? { paymentId: to } : {}), ...(pin ? { approverPin: pin } : {}) });
   const isManager = me.staff.role === 'manager' || me.staff.role === 'admin';
   if (reason && to !== undefined && !isManager) {
@@ -868,9 +892,9 @@ function NoSale({ me, error, onConfirm, onCancel }: { me: Me; error: string | nu
   return <ReasonThenApproval me={me} error={error} title="Open drawer, no sale" reasons={['Change for float', 'Cash lift', 'Petty cash', 'Till check']} onConfirm={onConfirm} onCancel={onCancel} />;
 }
 
-function Pay({ remaining, card, error, onPay, onCard, onCancel, onSplit, onLeat, onElsewhere, hold, onHold, onRoom }: {
+function Pay({ remaining, card, error, onPay, onCard, onCancel, onSplit, onLeat, onElsewhere, hold, onHold, onRoom, offline, onManualCard }: {
   remaining: number; card?: Me['card']; error: string | null; onCancel: () => void; onSplit?: () => void; onLeat?: () => void; onElsewhere?: () => void;
-  hold?: number; onHold?: () => void; onRoom?: () => void;
+  hold?: number; onHold?: () => void; onRoom?: () => void; offline?: boolean; onManualCard?: () => void;
   onPay: (p: { tender: 'cash'; amountPence: number; tenderedPence?: number }) => void;
   onCard: (amountPence: number) => void;
 }) {
@@ -899,9 +923,14 @@ function Pay({ remaining, card, error, onPay, onCard, onCancel, onSplit, onLeat,
                 </button>
                 <div className="muted small">The bill is only paid once Dojo confirms the card.</div>
               </>
+            ) : offline ? (
+              <div className="muted small">The internet is down, so the till cannot reach the card machine. Switch the card machine to work on its own, take the card on it, then record it here.</div>
             ) : (
               <div className="muted small">No card machine is linked to this till. A manager can link one in the back office under Devices.</div>
             )}
+            {onManualCard && (offline
+              ? <button className="btn primary wide big-btn" onClick={onManualCard}>Card taken on the machine {money(remaining)}</button>
+              : <button className="btn ghost wide small" onClick={onManualCard}>Card machine not linking? Record a card taken on the machine by itself</button>)}
           </div>
           <div>
             <div className="side-head">Cash</div>
@@ -1115,5 +1144,45 @@ function PaidElsewhere({ me, order, error, onPay, onCancel }: {
           onClick={() => (canApprove(me.staff.role) ? onPay(body) : setPin(true))}>Record {money(most)}</button>
       </div>
     </div></div>
+  );
+}
+
+/**
+ * A card taken on the card machine by itself, recorded by a manager with the machine receipt's
+ * reference and the card's last 4 digits. Home Office matches these against Dojo every day.
+ */
+function ManualCard({ me, amount, error, onCancel, onRecord }: {
+  me: Me; amount: number; error: string | null; onCancel: () => void;
+  onRecord: (p: { amountPence: number; reference: string; last4: string; managerPin?: string }) => void;
+}) {
+  const [reference, setReference] = useState('');
+  const [last4, setLast4] = useState('');
+  const [pin, setPin] = useState(false);
+  const manager = me.staff.role === 'manager' || me.staff.role === 'admin';
+  const ok = /^[A-Za-z0-9/-]{4,30}$/.test(reference.trim()) && /^\d{4}$/.test(last4);
+  const send = (managerPin?: string) => onRecord({ amountPence: amount, reference: reference.trim().toUpperCase(), last4, ...(managerPin ? { managerPin } : {}) });
+  if (pin) return <PinPad title="Manager PIN" hint={`Card on the machine ${money(amount)} · ref ${reference.trim().toUpperCase()} · card ending ${last4}`} error={error}
+    onCancel={() => setPin(false)} onSubmit={(p) => send(p)} />;
+  return (
+    <div className="overlay">
+      <div className="dialog">
+        <div className="pin-title">Card taken on the machine · {money(amount)}</div>
+        {error && <div className="pin-error" role="alert">{error}</div>}
+        <ol className="small manual-steps">
+          <li>On the card machine, take <b>{money(amount)}</b> by itself (standalone).</li>
+          <li>Only record it once the machine says <b>approved</b>, and keep the receipt.</li>
+          <li>Type the reference from the receipt and the last 4 digits of the card.</li>
+        </ol>
+        <label className="field">Receipt reference<input className="text-input" value={reference} maxLength={30} autoFocus
+          placeholder="e.g. auth code or transaction number" onChange={(e) => setReference(e.target.value.replace(/[^A-Za-z0-9/-]/g, ''))} /></label>
+        <label className="field">Last 4 digits of the card<input className="text-input" value={last4} maxLength={4} inputMode="numeric"
+          onChange={(e) => setLast4(e.target.value.replace(/\D/g, '').slice(0, 4))} /></label>
+        <div className="muted small">A manager records this. Home Office checks every one against Dojo; one Dojo has no record of is flagged.</div>
+        <div className="row-btns">
+          <button className="btn wide" onClick={onCancel}>Back</button>
+          <button className="btn primary wide" disabled={!ok} onClick={() => (manager ? send() : setPin(true))}>{manager ? 'Record card payment' : 'Manager PIN'}</button>
+        </div>
+      </div>
+    </div>
   );
 }

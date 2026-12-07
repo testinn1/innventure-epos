@@ -180,8 +180,8 @@ export function refundRoutes(app: FastifyInstance, opts: {
     const pays = (await c.query<{ id: string; tender: string; left: number; intent: string | null }>(
       `select p.id, p.tender, payment_card_intent(p.id) as intent,
               p.amount_pence - coalesce((select sum(r.amount_pence) from refund r where r.payment_id = p.id and r.status <> 'failed'), 0) as left
-         from payment p where p.order_id = $1 and p.tender in ('cash', 'card', 'giftcard', 'prepaid')
-        order by array_position(array['cash', 'card', 'giftcard', 'prepaid'], p.tender), p.taken_at desc`, [orderId])).rows
+         from payment p where p.order_id = $1 and p.tender in ('cash', 'card', 'card_manual', 'giftcard', 'prepaid')
+        order by array_position(array['cash', 'card', 'card_manual', 'giftcard', 'prepaid'], p.tender), p.taken_at desc`, [orderId])).rows
       .filter((p) => p.left > 0 && (!paymentId || p.id === paymentId)
         && !(p.tender === 'card' && !dojo) && !((p.tender === 'giftcard' || p.tender === 'prepaid') && !leat));
     const out: Back[] = [];

@@ -105,3 +105,15 @@ export async function payByCard(t: Caller, orderId: string, amountPence: number)
   }
   return r as { attempt: { id: string; status: string; detail: string | null }; order?: { paid_pence: number; payments: { provider_ref: string }[] } };
 }
+
+/** A signed-in Home Office manager: the cookie to send with back-office calls. */
+export async function adminCookie(role: 'admin' | 'editor' = 'admin') {
+  const token = randomUUID().replace(/-/g, '') + randomUUID().replace(/-/g, '');
+  const u = (await owner.query<{ id: string }>(
+    `insert into admin_user (email, display_name, role, password_hash) values ($1, 'Test Manager', $2, 'x') returning id`,
+    [`m${token.slice(0, 10)}@test.example`, role])).rows[0]!;
+  await owner.query(
+    `insert into admin_session (admin_id, token_hash, expires_at, idle_until) values ($1, digest($2, 'sha256'), now() + interval '1 hour', now() + interval '30 minutes')`,
+    [u.id, token]);
+  return `epos_admin=${token}`;
+}

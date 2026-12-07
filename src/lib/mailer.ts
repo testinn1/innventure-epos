@@ -2,6 +2,8 @@ import nodemailer from 'nodemailer';
 
 export interface Mailer {
   send(to: string, subject: string, text: string, html: string): Promise<void>;
+  /** A site server sends receipts through the cloud, which builds them from its own copy of the bill. */
+  sendReceipt?(orderId: string, to: string): Promise<void>;
 }
 
 /**

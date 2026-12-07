@@ -48,7 +48,7 @@ export function RecentBills({ me, onClose, onToast, onReopened }: { me: Me; onCl
         setRefundKey(crypto.randomUUID());
         setOrder(r.order); setRefunding(null);
         if (r.notice) setError(r.notice);
-        else onToast(`Refunded ${money(amountPence)}${refunding.tender === 'cash' ? ' in cash. Open the drawer with No sale if needed' : ' to the card'}. Recorded in the journal.`);
+        else onToast(`Refunded ${money(amountPence)}${refunding.tender === 'cash' ? ' in cash. Open the drawer with No sale if needed' : refunding.tender === 'card_manual' ? '. Now give it back on the card machine (Refund) with the guest\'s card' : ' to the card'}. Recorded in the journal.`);
         api.closedOrders().then((x) => setList(x.orders), () => {});
       })} />;
   }

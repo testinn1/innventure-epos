@@ -222,7 +222,8 @@ export function functionRoutes(app: FastifyInstance, opts: {
       return { receiptId: row.rows[0]!.id, message: emailReceipt(data) };
     });
     try {
-      await mailer.send(b.email, message.subject, message.text, message.html);
+      if (mailer.sendReceipt) await mailer.sendReceipt(id, b.email);
+      else await mailer.send(b.email, message.subject, message.text, message.html);
       await withTx(pool, ctxOf(req), (c) => c.query(`update email_receipt set status = 'sent', sent_at = now() where id = $1`, [receiptId]));
       return { sent: true };
     } catch (e) {

@@ -2,6 +2,7 @@
 const DEVICE_KEY = 'epos.device';
 
 export interface Device { deviceId: string; siteId: number; name: string; deviceToken: string; kind?: 'till' | 'kitchen'; station?: 'kitchen' | 'bar' | null }
+export interface LinkStatus { mode: 'cloud' | 'site'; online: boolean; downSince: string | null }
 export interface Me {
   staff: { id: number; name: string; role: Role }; device: { name: string };
   site: { code: string; name: string; challenge25?: boolean; service_removal_pin?: boolean };
@@ -32,7 +33,7 @@ export interface Line {
   weight_g?: number | null; weight_source?: 'scale' | 'typed' | null; price_per_kg_pence?: number | null; scan_code?: string | null;
   seat?: number | null; split_paid_at?: string | null; modifiers?: { id: number; group: string; name: string; price: number }[];
 }
-export interface Payment { id: string; tender: 'cash' | 'card' | 'giftcard' | 'prepaid' | 'elsewhere'; paid_via?: string | null; provider_ref?: string | null; amount_pence: number; change_pence: number; gratuity_pence?: number; refunded_pence?: number; taken_at?: string }
+export interface Payment { id: string; tender: 'cash' | 'card' | 'card_manual' | 'giftcard' | 'prepaid' | 'elsewhere' | 'room'; card_last4?: string | null; paid_via?: string | null; provider_ref?: string | null; amount_pence: number; change_pence: number; gratuity_pence?: number; refunded_pence?: number; taken_at?: string }
 export interface GiveBackResult { order: Order; givenBack: { tender: string; amountPence: number }[]; notice?: string }
 export interface Refund { id: string; payment_id: string; tender: 'cash' | 'card' | 'giftcard' | 'prepaid'; amount_pence: number; reason: string; status: 'pending' | 'done' | 'failed'; detail: string | null; created_at: string }
 export interface DiscountRule { id: number; name: string; kind: 'percent' | 'amount' | 'comp'; scope: 'line' | 'bill'; percent_bp: number | null; open: boolean; max_bp: number | null; max_pence: number | null; min_role: 'team' | 'supervisor' | 'manager'; needs_note: boolean }
@@ -171,6 +172,11 @@ export const api = {
     const idempotencyKey = crypto.randomUUID();
     return retrying(() => call<Order>('POST', `/v1/orders/${orderId}/payments/elsewhere`, { idempotencyKey, ...p }));
   },
+  payManualCard: (orderId: string, p: { amountPence: number; reference: string; last4: string; managerPin?: string }) => {
+    const idempotencyKey = crypto.randomUUID();
+    return retrying(() => call<Order>('POST', `/v1/orders/${orderId}/payments/manual-card`, { idempotencyKey, ...p }));
+  },
+  status: () => call<LinkStatus>('GET', '/v1/status'),
   setAllergies: (orderId: string, allergies: string[]) => call<Order>('POST', `/v1/orders/${orderId}/allergies`, { allergies }),
   staffHere: () => call<{ staff: { id: number; name: string }[] }>('GET', '/v1/staff/here'),
   transfer: (orderId: string, staffId: number) => call<Order>('POST', `/v1/orders/${orderId}/transfer`, { staffId }),
@@ -301,7 +307,7 @@ export const REFUSAL_REASONS: { id: string; label: string }[] = [
 export const canApprove = (r: Role) => r !== 'team';
 
 /** How each way of paying is named on screen. */
-export const tenderName = (t: string) => ({ card: 'Card', cash: 'Cash', giftcard: 'Gift card', prepaid: 'Leat prepaid', elsewhere: 'Paid elsewhere', room: 'Charged to room' } as Record<string, string>)[t] ?? t;
+export const tenderName = (t: string) => ({ card: 'Card', card_manual: 'Card (offline)', cash: 'Cash', giftcard: 'Gift card', prepaid: 'Leat prepaid', elsewhere: 'Paid elsewhere', room: 'Charged to room' } as Record<string, string>)[t] ?? t;
 export const PAID_VIA: { id: string; label: string }[] = [
   { id: 'booking_com', label: 'Booking.com' }, { id: 'expedia', label: 'Expedia' }, { id: 'eviivo', label: 'eviivo (paid online)' },
   { id: 'bank_transfer', label: 'Bank transfer' }, { id: 'other', label: 'Other' },

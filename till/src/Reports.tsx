@@ -85,7 +85,8 @@ export function Reports({ me, onClose }: { me: Me; onClose: () => void }) {
 
 function Figures({ t }: { t: Totals }) {
   const cash = t.payments.find((p) => p.tender === 'cash')?.pence ?? 0;
-  const card = t.payments.find((p) => p.tender === 'card')?.pence ?? 0;
+  const card = t.payments.filter((p) => p.tender === 'card' || p.tender === 'card_manual').reduce((s, p) => s + p.pence, 0);
+  const manual = t.payments.find((p) => p.tender === 'card_manual');
   const leat = t.payments.filter((p) => p.tender === 'giftcard' || p.tender === 'prepaid').reduce((s, p) => s + p.pence, 0);
   const vat = t.vat.reduce((s, v) => s + v.vat_pence, 0);
   return (
@@ -93,6 +94,7 @@ function Figures({ t }: { t: Totals }) {
       <div className="fig big"><span>Takings</span><b>{money(t.total_pence)}</b></div>
       <div className="fig"><span>Bills</span><b>{t.bills}</b></div>
       <div className="fig"><span>Card</span><b>{money(card)}</b></div>
+      {manual && <div className="fig"><span>of which card offline</span><b>{manual.count} · {money(manual.pence)}</b></div>}
       <div className="fig"><span>Cash</span><b>{money(cash)}</b></div>
       {leat > 0 && <div className="fig"><span>Gift card / prepaid</span><b>{money(leat)}</b></div>}
       <div className="fig"><span>Service charge</span><b>{money(t.service_pence)}</b></div>

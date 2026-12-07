@@ -20,7 +20,10 @@ import { makeWorkforce, sendClockEvents, sendDemand, type Workforce } from './in
 import { adminRoutes } from './routes/admin.js';
 import { syncRoutes } from './routes/sync.js';
 import { pullMaster, pushTrading } from './sync/site.js';
+import { cloudUnreachable, makeLink, offlineRefusal, type Link } from './sync/link.js';
 import { hubRoutes } from './routes/hub.js';
+import { proxyRoutes, type ReceiptMessage } from './routes/proxy.js';
+import { makeCloudDojo, makeCloudLeat, makeCloudMailer } from './sync/cloud-clients.js';
 import { kitchenRoutes } from './routes/kitchen.js';
 import { orderRoutes } from './routes/orders.js';
 import { makeMailer, type Mailer } from './lib/mailer.js';
@@ -28,7 +31,8 @@ import { makeLeat, sendLeatJobs, type Leat } from './integrations/leat.js';
 
 declare module 'fastify' { interface FastifyInstance { cardSweep: (idle?: number) => Promise<number> } }
 
-export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo | null; indicater?: IndiCater | null; workforce?: Workforce | null; mailer?: Mailer | null; leat?: Leat | null } = {}) {
+export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo | null; indicater?: IndiCater | null; workforce?: Workforce | null; mailer?: Mailer | null; leat?: Leat | null; link?: Link } = {}) {
+  const link = deps.link ?? makeLink(cfg.EPOS_MODE === 'site');
   const app = Fastify({
     bodyLimit: 32 * 1024,
     // A caller that sends its request too slowly is cut off, so slow connections cannot pile up.
@@ -108,8 +112,22 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo |
     return reply.status(404).send({ error: 'not_found', message: 'Not found' });
   });
 
+  // While a site server cannot reach the cloud, what needs the internet is refused with a
+  // plain message rather than left to time out (see sync/link.ts).
+  app.addHook('preHandler', async (req) => {
+    const refusal = offlineRefusal(req.method, req.url, req.body, link);
+    if (refusal) throw refusal;
+  });
+  // The till asks this every few seconds to show whether the internet is down.
+  app.get('/v1/status', async (_req, reply) => {
+    reply.header('cache-control', 'no-store');
+    return { mode: cfg.EPOS_MODE, online: link.online(), downSince: link.downSince()?.toISOString() ?? null };
+  });
+
   const auth = makeAuth(cfg, pool);
-  const dojo = deps.dojo !== undefined ? deps.dojo : dojoFromConfig(cfg);
+  const site = cfg.EPOS_MODE === 'site';
+  // A site server holds no Dojo, Leat or email keys: it asks the cloud (routes/proxy.ts).
+  const dojo = deps.dojo !== undefined ? deps.dojo : site ? makeCloudDojo(cfg, link) : dojoFromConfig(cfg);
 
   // Railway checks this before switching traffic to a new deploy.
   app.get('/health', { config: { rateLimit: false } }, async (_req, reply) => {
@@ -123,11 +141,13 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo |
   await app.register(authRoutes, { cfg, pool, auth });
   await app.register(clockRoutes, { cfg, pool, auth });
   // Lets the server (and tests) run the card check on demand.
-  const hooks: { cardSweep?: (idle?: number) => Promise<number> } = {};
+  const hooks: { cardSweep?: (idle?: number) => Promise<number>; receiptMessage?: ReceiptMessage } = {};
   app.decorate('cardSweep', (idle?: number) => hooks.cardSweep?.(idle) ?? Promise.resolve(0));
   const mailer = deps.mailer !== undefined ? deps.mailer
+    : site ? makeCloudMailer(cfg, link, () => pushTrading(cfg, app.log))
     : cfg.SMTP_URL && cfg.RECEIPT_FROM ? makeMailer(cfg.SMTP_URL, cfg.RECEIPT_FROM) : null;
   const leat = deps.leat !== undefined ? deps.leat
+    : site ? makeCloudLeat(cfg, link)
     : cfg.LEAT_API_KEY ? makeLeat({ baseUrl: cfg.LEAT_URL, token: cfg.LEAT_API_KEY }) : null;
   await app.register(orderRoutes, { pool, auth, dojo, mailer, leat, cardTestMode: dojoTestMode(cfg), cardCheckSeconds: cfg.CARD_CHECK_SECONDS, hooks });
   await app.register(kitchenRoutes, { pool, auth });
@@ -143,15 +163,23 @@ export async function buildApp(cfg: Config, pool: pg.Pool, deps: { dojo?: Dojo |
   if (cloud) {
     await app.register(adminRoutes, { cfg, pool, dojo, indicater, workforce, leat });
     await app.register(syncRoutes, { cfg, pool, auth });
+    await app.register(proxyRoutes, { pool, auth, dojo, leat, mailer, receiptMessage: (ctx, id) => hooks.receiptMessage!(ctx, id) });
   }
   // Background jobs. Each runs one at a time, across every copy of the server (see everyLocked).
   const warn = (o: object, msg: string) => app.log.warn(o, msg);
   const jobs: { stop: () => void }[] = [];
   if (!cloud && cfg.MASTER_SYNC_SECONDS > 0) {
     // Products, prices, staff and settings from the cloud.
-    jobs.push(everyLocked(pool, 'Master data', cfg.MASTER_SYNC_SECONDS * 1000, () => pullMaster(cfg, app.log), warn));
+    // The cloud refusing something (a 4xx) still means the line works; no answer, or the cloud
+    // itself failing (5xx), means the internet is down as far as the tills are concerned.
+    const seen = <T>(p: Promise<T>) => p.then((r) => { link.ok(); return r; }, (e) => {
+      if (cloudUnreachable(e)) link.failed(); else link.ok();
+      throw e;
+    });
+    jobs.push(everyLocked(pool, 'Master data', cfg.MASTER_SYNC_SECONDS * 1000, () => seen(pullMaster(cfg, app.log)), warn));
     // What the site trades goes up every 5 seconds; while the line is down it waits in the queue.
-    jobs.push(everyLocked(pool, 'Upload', 5000, () => pushTrading(cfg, app.log), warn));
+    // These calls are also how the site server knows whether the internet is up.
+    jobs.push(everyLocked(pool, 'Upload', 5000, () => seen(pushTrading(cfg, app.log)), warn));
   }
   if (cloud && leat && cfg.INDICATER_SYNC_SECONDS > 0) {
     // Points, voucher redemptions and reversals go to Leat every 30 seconds.
