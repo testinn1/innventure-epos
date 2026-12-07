@@ -491,7 +491,7 @@ export function Till({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
           </div>
         </div></div>
       )}
-      {modal?.kind === 'allergens' && <AllergenFinder menu={menu} onClose={() => setModal(null)} />}
+      {modal?.kind === 'allergens' && <AllergenFinder menu={onTill(menu, layout, limits)} onClose={() => setModal(null)} />}
       {modal?.kind === 'clock' && <Clock onClose={() => setModal(null)} />}
       {modal?.kind === 'cash' && <Cash me={me} onClose={() => setModal(null)} onToast={setToastOk} />}
       {modal?.kind === 'recent' && <RecentBills me={me} onClose={() => setModal(null)} onToast={setToast}
@@ -928,6 +928,37 @@ function Pay({ remaining, card, error, onPay, onCard, onCancel, onSplit, onLeat,
       </div>
     </div>
   );
+}
+
+/**
+ * What staff can sell on this till right now, for the allergen list: the buttons on the
+ * site's layout (every size of a drink on a button), or the whole menu if the site has no
+ * layout, less anything sold out. Sizes of one drink are listed once, by the drink's name.
+ */
+function onTill(menu: MenuItem[], layout: MenuLayout | null, limits: ItemLimit[]): MenuItem[] {
+  let items = menu;
+  if (layout) {
+    const plus = new Set(layout.pages.flatMap((pg) => pg.buttons.map((b) => b.plu)));
+    const keys = new Set(menu.filter((i) => plus.has(i.plu) && i.measure).map((i) => i.group_key));
+    items = menu.filter((i) => plus.has(i.plu) || (i.measure && keys.has(i.group_key)));
+  }
+  items = items.filter((i) => !soldOut(limits.find((l) => l.plu === i.plu)));
+  const same = new Map<string, string | false>();
+  for (const i of items) if (i.measure) {
+    const a = JSON.stringify(i.allergens ?? null), had = same.get(i.group_key);
+    same.set(i.group_key, had === undefined ? a : had === a ? a : false);
+  }
+  const seen = new Set<string>();
+  const out: MenuItem[] = [];
+  for (const i of items) {
+    // Sizes are merged only when IndiCater records the same allergens for each.
+    const merge = !!i.measure && same.get(i.group_key) !== false;
+    const key = merge ? i.group_key : `p${i.plu}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(merge ? { ...i, name: i.base_name } : i);
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 const soldOut = (l: ItemLimit | undefined) => !!l && (l.remaining === null || l.remaining === 0);
