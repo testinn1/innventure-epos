@@ -39,5 +39,10 @@
   "type": "module",
   "engines": {
     "node": ">=22"
+  },
+  "overrides": {
+    "@fastify/static": {
+      "glob": "15.0.20"
+    }
   }
 }
